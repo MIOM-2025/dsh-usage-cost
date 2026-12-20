@@ -445,6 +445,8 @@ window.__ModuleLoader__.load({
 
     function UsagePage() {
       const overview = useOverview();
+      const prefsResp = usePrefs('');
+      const prefs = (prefsResp && prefsResp.effective) || DEFAULT_PREFS;
       const [data, setData] = useState(null);
       const [error, setError] = useState('');
       const [loading, setLoading] = useState(true);
@@ -483,14 +485,16 @@ window.__ModuleLoader__.load({
       const periodTotal = data && data.periodTotals && Number.isFinite(Number(data.periodTotals[period])) ? Number(data.periodTotals[period]) : (period === 'day' && data && Number.isFinite(Number(data.todayTotal)) ? Number(data.todayTotal) : null);
       const periodText = periodTotal === null ? '—' : fmtCost(periodTotal);
       const allText = data && Number.isFinite(Number(data.allTotal)) ? fmtCost(Number(data.allTotal)) : '—';
+      const ringRange = autoRange(periodTotal || 0, prefs.totalCap, prefs.totalMin);
+      const ringFrac = periodTotal ? Math.max(0, periodTotal / ringRange) : 0;
       const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 2, marginBottom: 10 } },
         [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setPeriod(id), style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: 'pointer', color: 'inherit', background: period === id ? 'rgba(128,128,128,.25)' : 'transparent' } }, label)));
 
       const top = h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.75 } }, '只读统计：点击会话展开它的全部消息用量。这里不做设置；量程和显示方式在消息图标/总用量图标的设置里改。');
-      const cards = h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 4 } },
-        h('div', { style: { ...cardStyle, flex: '1 1 180px' } },
-          h('div', { style: { fontSize: 11, opacity: 0.6 } }, '最近' + periodLabel(period) + '所有会话已用'),
-          h('div', { style: { fontSize: 21, fontWeight: 650 } }, periodText)),
+      const ringCard = h('div', { style: { ...cardStyle, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto', padding: '8px 16px', marginBottom: 4 } },
+        h(Ring, { frac: ringFrac, text: periodText, label: '最近' + periodLabel(period), tone: ringFrac > 0.75 ? 'red' : 'usage', size: 'top' }));
+      const cards = h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 4, alignItems: 'stretch' } },
+        ringCard,
         h('div', { style: { ...cardStyle, flex: '1 1 180px' } },
           h('div', { style: { fontSize: 11, opacity: 0.6 } }, '全部会话累计（部分估算）'),
           h('div', { style: { fontSize: 21, fontWeight: 650 } }, allText)),
@@ -526,6 +530,7 @@ window.__ModuleLoader__.load({
       });
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 820 } },
+        h('style', null, CSS),
         top, periodTabs, cards,
         loading ? h('div', { style: { fontSize: 12, opacity: 0.6 } }, '正在加载会话用量…') : null,
         error ? h('div', { style: { fontSize: 12, color: '#f2545b' } }, '加载失败：' + error) : null,
