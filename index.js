@@ -472,9 +472,12 @@ export function apply(ctx) {
       } else if (ev.type === 'assistant/message') {
         const time = Number(ev.time) || 0;
         const d = usageDetail(ev.data && ev.data.usage || {}, time, model);
+        const turn = ev.data && ev.data.turn;
+        const step = ev.data && ev.data.step;
+        const nodeKey = Number.isFinite(turn) && Number.isFinite(step) ? ('14:assistant-step' + turn + ':' + step) : null;
         messages.push({
           id: ev.data && ev.data.message && ev.data.message.id || null,
-          time, cost: d.cost, tokens: d.tokens, model: d.model, peak: d.peak,
+          nodeKey, turn, step, time, cost: d.cost, tokens: d.tokens, model: d.model, peak: d.peak,
         });
       }
     }
@@ -543,7 +546,7 @@ export function apply(ctx) {
     if (usageCache.promise) return usageCache.promise;
     usageCache.promise = (async () => {
       const records = await sessionQuery.listSessions();
-      const roots = records.filter((r) => r.header && !r.header.parentSession && !(Number(r.header.delegationDepth) > 0));
+      const roots = records.filter((r) => r.header);
       const sessions = [];
       let todayTotal = ledgerToday();
       let allTotal = 0;
@@ -579,6 +582,7 @@ export function apply(ctx) {
             tokens = usageNum(tu.uncachedInputTokens) + usageNum(tu.cacheReadTokens) + usageNum(tu.cacheWriteTokens) + usageNum(tu.outputTokens);
           }
         }
+        if (!(totalCost > 0) && !(messageCount > 0) && !(tokens > 0)) continue;
         allTotal += totalCost;
         sessions.push({
           id: header.id, title, createdAt: header.createdAt || 0, updatedAt: header.createdAt || 0,

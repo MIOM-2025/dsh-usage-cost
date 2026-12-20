@@ -494,7 +494,7 @@ window.__ModuleLoader__.load({
       const cards = h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 4, alignItems: 'stretch' } },
         ringCard,
         h('div', { style: { ...cardStyle, flex: '1 1 180px' } },
-          h('div', { style: { fontSize: 11, opacity: 0.6 } }, '全部会话累计（部分估算）'),
+          h('div', { style: { fontSize: 11, opacity: 0.6 } }, '全部会话累计'),
           h('div', { style: { fontSize: 21, fontWeight: 650 } }, allText)),
         h('div', { style: { ...cardStyle, flex: '1 1 160px' } },
           h('div', { style: { fontSize: 11, opacity: 0.6 } }, '账号总余额'),
@@ -563,20 +563,41 @@ window.__ModuleLoader__.load({
         setFullLoading(true);
         fetch('/dsh-usage-cost/usage?session=' + encodeURIComponent(sessionId), { cache: 'no-store' })
           .then((r) => r.json().catch(() => ({ ok: false })))
-          .then((d) => { if (alive && d && d.ok !== false && d.session) setFullRows((d.session.messages || []).map((m) => ({ messageId: m.id, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak }))); })
+          .then((d) => { if (alive && d && d.ok !== false && d.session) setFullRows((d.session.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak }))); })
           .catch(() => {})
           .finally(() => { if (alive) setFullLoading(false); });
         return () => { alive = false; };
       }, [isTotal, sessionId]);
       const nodeKeyById = new Map((allRows || []).map((row) => [row.messageId, row.nodeKey]));
-      const historyRows = fullRows ? fullRows.map((row) => ({ ...row, nodeKey: nodeKeyById.get(row.messageId) || null })) : allRows;
+      const historyRows = fullRows ? fullRows.map((row) => ({ ...row, nodeKey: row.nodeKey || nodeKeyById.get(row.messageId) || null })) : allRows;
       const allViewRows = fullRows || allRows;
-      function jumpToMessage(nodeKey) {
+      async function jumpToMessage(nodeKey) {
         if (!nodeKey) return;
         const esc = String(nodeKey).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        const find = () => {
+          try { return document.querySelector('[data-chat-node-key="' + esc + '"]') || document.querySelector('[data-chat-anchor-key="' + esc + '"]'); }
+          catch (err) { return null; }
+        };
+        let el = find();
+        for (let i = 0; !el && i < 40; i++) {
+          const btn = [...document.querySelectorAll('button')].find((b) => !b.disabled && /加载更早|Load earlier|以前を読み込む/i.test((b.textContent || '').trim())) || document.querySelector('[class*="_older"] button:not(:disabled)');
+          if (!btn) break;
+          btn.click();
+          await new Promise((resolve) => setTimeout(resolve, 450));
+          el = find();
+        }
+        if (!el) return;
         try {
-          const el = document.querySelector('[data-chat-node-key="' + esc + '"]') || document.querySelector('[data-chat-anchor-key="' + esc + '"]');
-          if (!el) return;
+          const turn = el.getAttribute('data-chat-turn');
+          if (turn) {
+            const turnBtn = document.querySelector('button[data-turn-process="' + turn + '"][aria-expanded="false"]');
+            if (turnBtn) { turnBtn.click(); await new Promise((resolve) => setTimeout(resolve, 350)); el = find() || el; }
+          }
+          const group = el.closest('[data-step-process]');
+          if (group) {
+            const groupBtn = group.querySelector('button[aria-expanded="false"]');
+            if (groupBtn) { groupBtn.click(); await new Promise((resolve) => setTimeout(resolve, 300)); el = find() || el; }
+          }
           if (el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
           const prevOutline = el.style.outline;
           const prevOffset = el.style.outlineOffset;
