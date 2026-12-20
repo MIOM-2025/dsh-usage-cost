@@ -261,14 +261,12 @@ window.__ModuleLoader__.load({
       try {
         for (const node of snapshot.nodes.values()) {
           if (!node || node.kind !== 'assistant-step' || !node.data) continue;
-          const usage = node.data.usage || (node.data.finalNode && node.data.finalNode.usage);
-          if (!usage) continue;
+          const usage = node.data.usage || (node.data.finalNode && node.data.finalNode.usage) || {};
           const fin = node.data.finalNode;
-          const time = node.data.time || (fin && fin.time) || Date.now();
+          const time = node.data.time || (fin && fin.time) || 0;
           const detail = detailOf(usage, time, model);
-          if (!(detail.cost > 0)) continue;
           rows.push({
-            messageId: fin && fin.messageId, time, cost: detail.cost,
+            messageId: fin && fin.messageId, nodeKey: node.key || node.id || null, time, cost: detail.cost,
             tokens: detail.hit + detail.miss + detail.out, peak: detail.peak,
           });
         }
@@ -487,8 +485,8 @@ window.__ModuleLoader__.load({
       const allText = data && Number.isFinite(Number(data.allTotal)) ? fmtCost(Number(data.allTotal)) : '—';
       const ringRange = autoRange(periodTotal || 0, prefs.totalCap, prefs.totalMin);
       const ringFrac = periodTotal ? Math.max(0, periodTotal / ringRange) : 0;
-      const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 2, marginBottom: 10 } },
-        [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setPeriod(id), style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: 'pointer', color: 'inherit', background: period === id ? 'rgba(128,128,128,.25)' : 'transparent' } }, label)));
+      const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, marginBottom: 10, background: 'rgba(128,128,128,.10)' } },
+        [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setPeriod(id), style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: 'pointer', color: 'inherit', background: period === id ? 'rgba(128,128,128,.28)' : 'transparent' } }, label)));
 
       const top = h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.75 } }, '只读统计：点击会话展开它的全部消息用量。这里不做设置；量程和显示方式在消息图标/总用量图标的设置里改。');
       const ringCard = h('div', { style: { ...cardStyle, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto', padding: '8px 16px', marginBottom: 4 } },
@@ -570,8 +568,25 @@ window.__ModuleLoader__.load({
           .finally(() => { if (alive) setFullLoading(false); });
         return () => { alive = false; };
       }, [isTotal, sessionId]);
-      const historyRows = fullRows || allRows;
+      const nodeKeyById = new Map((allRows || []).map((row) => [row.messageId, row.nodeKey]));
+      const historyRows = fullRows ? fullRows.map((row) => ({ ...row, nodeKey: nodeKeyById.get(row.messageId) || null })) : allRows;
       const allViewRows = fullRows || allRows;
+      function jumpToMessage(nodeKey) {
+        if (!nodeKey) return;
+        const esc = String(nodeKey).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        try {
+          const el = document.querySelector('[data-chat-node-key="' + esc + '"]') || document.querySelector('[data-chat-anchor-key="' + esc + '"]');
+          if (!el) return;
+          if (el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const prevOutline = el.style.outline;
+          const prevOffset = el.style.outlineOffset;
+          const prevRadius = el.style.borderRadius;
+          el.style.outline = '2px solid rgba(124,196,255,.75)';
+          el.style.outlineOffset = '4px';
+          el.style.borderRadius = '12px';
+          setTimeout(() => { el.style.outline = prevOutline; el.style.outlineOffset = prevOffset; el.style.borderRadius = prevRadius; }, 1800);
+        } catch (err) {}
+      }
       const effectivePeriodRows = isTotal ? allViewRows.filter((row) => inPeriod(row.time, viewPeriod)) : periodRows;
       const effectiveSessionTotal = isTotal ? allViewRows.reduce((sum, row) => sum + row.cost, 0) : sessionTotal;
       const viewCost = isTotal ? effectivePeriodRows.reduce((sum, row) => sum + row.cost, 0) : cost;
@@ -590,7 +605,7 @@ window.__ModuleLoader__.load({
       const offShare = buckets.total > 0 ? 100 - peakShare : 0;
       const tabBtn = (id, text) => h('button', {
         type: 'button', onClick: () => setTab(id),
-        style: { border: 0, background: tab === id ? 'rgba(255,255,255,.10)' : 'transparent', color: tab === id ? '#f2f3f4' : '#8d8f95', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer' },
+        style: { border: 0, background: tab === id ? '#3b3e45' : 'transparent', color: tab === id ? '#f2f3f4' : '#8d8f95', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer' },
       }, text);
       const detailPane = h(React.Fragment, null,
         h('div', { className: 'uc-top' },
@@ -633,9 +648,9 @@ window.__ModuleLoader__.load({
             h('div', { className: 'uc-drow' }, h('span', null, '模型'), h('span', null, detail.info && detail.info.model ? detail.info.model : '—')))) : null,
       );
       const historyPane = h('div', null,
-        h('div', { className: 'uc-hint', style: { marginTop: 0, marginBottom: 8 } }, fullLoading ? '正在读取完整会话的全部消息…' : '当前会话的全部助手消息（按时间从早到晚）。'),
+        h('div', { className: 'uc-hint', style: { marginTop: 0, marginBottom: 8 } }, fullLoading ? '正在读取完整会话的全部消息…' : '当前会话的全部助手消息（按时间从早到晚）；点击消息行可跳到聊天里的那条消息。'),
         historyRows.length === 0 ? h('div', { className: 'uc-hint' }, '还没有可统计的消息。') : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
-          historyRows.map((row, idx) => h('div', { key: (row.messageId || 'm') + '-' + idx, style: { display: 'grid', gridTemplateColumns: '110px 54px 1fr 62px', gap: 6, alignItems: 'center', fontSize: 11.5, padding: '5px 0', borderBottom: '1px solid #25262a' } },
+          historyRows.map((row, idx) => h('div', { key: (row.messageId || 'm') + '-' + idx, title: row.nodeKey ? '跳到这条消息' : '这条消息尚未加载到聊天窗口', onClick: row.nodeKey ? () => { const key = row.nodeKey; onClose(); setTimeout(() => jumpToMessage(key), 80); } : undefined, style: { display: 'grid', gridTemplateColumns: '110px 54px 1fr 62px', gap: 6, alignItems: 'center', fontSize: 11.5, padding: '5px 0', borderBottom: '1px solid #25262a', cursor: row.nodeKey ? 'pointer' : 'default' } },
             h('span', { style: { color: '#8d8f95' } }, timeLabel(row.time)),
             h('span', { style: { color: row.peak ? '#f5a524' : '#7cc4ff' } }, row.peak ? '峰时' : '闲时'),
             h('span', { style: { color: '#8d8f95', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.messageId || '消息'),
@@ -651,9 +666,12 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', onClick: onSettings, style: { border: '1px solid #3a3c42', background: 'transparent', color: '#c9ccd1', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer' } }, '设置'),
               h('button', { type: 'button', className: 'uc-close', onClick: onClose, 'aria-label': '关闭' }, '×'))),
           isTotal ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, margin: '8px 0 2px', flexWrap: 'wrap' } },
-            h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid #2a2b30', borderRadius: 9, padding: 2 } },
-              [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setViewPeriod(id), style: { border: 0, background: viewPeriod === id ? 'rgba(255,255,255,.10)' : 'transparent', color: viewPeriod === id ? '#f2f3f4' : '#8d8f95', borderRadius: 7, padding: '4px 8px', font: 'inherit', fontSize: 11.5, cursor: 'pointer' } }, label))),
-            tabBtn('detail', '明细'), tabBtn('history', '消息历史')) : null,
+            h('span', { style: { fontSize: 10.5, color: '#6f7278' } }, '周期'),
+            h('div', { style: { display: 'inline-flex', gap: 2, background: '#202125', border: '1px solid #303237', borderRadius: 9, padding: 3 } },
+              [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setViewPeriod(id), style: { border: 0, background: viewPeriod === id ? '#3b3e45' : 'transparent', color: viewPeriod === id ? '#f2f3f4' : '#8d8f95', borderRadius: 7, padding: '4px 8px', font: 'inherit', fontSize: 11.5, cursor: 'pointer' } }, label))),
+            h('span', { style: { fontSize: 10.5, color: '#6f7278', marginLeft: 4 } }, '查看'),
+            h('div', { style: { display: 'inline-flex', gap: 2, background: '#202125', border: '1px solid #303237', borderRadius: 9, padding: 3 } },
+              tabBtn('detail', '明细'), tabBtn('history', '消息历史'))) : null,
           tab === 'history' && isTotal ? historyPane : detailPane));
     }
 
