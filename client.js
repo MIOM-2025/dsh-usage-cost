@@ -1,0 +1,935 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-usage-cost',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+    const { useState, useEffect } = React;
+    let ReactDOM = null;
+    try { ReactDOM = require('react-dom'); } catch {}
+
+    // DeepSeek official CNY prices per 1M tokens: [off-peak, peak].
+    const PRICES = {
+      flash: { hit: [0.02, 0.04], miss: [1, 2], out: [4, 8] },
+      pro: { hit: [0.15, 0.3], miss: [4.5, 9], out: [13.5, 27] },
+    };
+    // 2026 China public holidays (whole day off-peak).
+    const HOLIDAYS = new Set([
+      '2026-01-01', '2026-01-02', '2026-01-03',
+      '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19',
+      '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23',
+      '2026-04-04', '2026-04-05', '2026-04-06',
+      '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05',
+      '2026-06-19', '2026-06-20', '2026-06-21',
+      '2026-09-25', '2026-09-26', '2026-09-27',
+      '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05',
+      '2026-10-06', '2026-10-07',
+    ]);
+    const DAY = 8 * 3600 * 1000;
+    const C_OUTER = 2 * Math.PI * 9.3;
+    const C_INNER = 2 * Math.PI * 6.6;
+
+    function isPeak(timeMs) {
+      const bj = new Date(timeMs + DAY);
+      const dow = bj.getUTCDay();
+      if (dow === 0 || dow === 6) return false;
+      if (HOLIDAYS.has(bj.toISOString().slice(0, 10))) return false;
+      const hour = bj.getUTCHours();
+      return (hour >= 9 && hour < 12) || (hour >= 14 && hour < 18);
+    }
+
+    function num(v) {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    }
+
+    function clamp01(v) {
+      return Math.max(0, Math.min(1, v));
+    }
+
+    function modelInfo(usage, modelOverride) {
+      if (modelOverride) return { model: modelOverride, exact: true, mixed: false };
+      const routes = Array.isArray(usage && usage.routes) ? usage.routes : [];
+      const models = [...new Set(routes.map((r) => r && r.model).filter(Boolean))];
+      if (models.length === 1) return { model: models[0], exact: true, mixed: false };
+      if (models.length > 1) return { model: models[0], exact: false, mixed: true };
+      return { model: 'deepseek-flash', exact: false, mixed: false };
+    }
+
+    /** Detail for one usage object (per-message or the session projection). */
+    function detailOf(usage, timeMs, modelOverride) {
+      const info = modelInfo(usage, modelOverride);
+      const p = /pro/i.test(String(info.model)) ? PRICES.pro : PRICES.flash;
+      const peak = isPeak(timeMs || Date.now());
+      const k = peak ? 1 : 0;
+      const hit = num(usage.cacheReadTokens);
+      const uncached = usage.uncachedInputTokens !== undefined ? num(usage.uncachedInputTokens) : num(usage.inputTokens);
+      const miss = uncached + num(usage.cacheWriteTokens);
+      const out = num(usage.outputTokens);
+      const cost = (hit * p.hit[k] + miss * p.miss[k] + out * p.out[k]) / 1e6;
+      return { info, prices: p, peak, hit, miss, out, cost, time: timeMs || Date.now() };
+    }
+
+    function fmtTokens(n) {
+      try { return new Intl.NumberFormat('en-US').format(n); } catch { return String(n); }
+    }
+
+    function fmtCost(v) {
+      if (!(v > 0)) return '¥0';
+      if (v >= 1) return '¥' + v.toFixed(2);
+      if (v >= 0.01) return '¥' + v.toFixed(4);
+      return '¥' + v.toFixed(6);
+    }
+
+    function fmtMoney(v) {
+      const n = Number(v);
+      return '¥' + (Number.isFinite(n) ? n.toFixed(2) : '—');
+    }
+
+    function fmtBalance(v, currency) {
+      const sym = String(currency || 'CNY').toUpperCase() === 'USD' ? '$' : '¥';
+      const n = Number(v);
+      return sym + (Number.isFinite(n) ? n.toFixed(2) : '—');
+    }
+
+    function fmtPct(v) {
+      const n = Number(v);
+      return (Number.isFinite(n) ? (Math.round(n * 10) / 10).toFixed(1) : '0.0') + '%';
+    }
+
+    // ---------- shared overview store (balance + budget settings) ----------
+    const overviewState = { data: null, at: 0, promise: null, listeners: new Set(), timer: null };
+
+    function notifyOverview() {
+      for (const fn of [...overviewState.listeners]) {
+        try { fn(); } catch {}
+      }
+    }
+
+    function fetchOverview(force) {
+      if (!force && overviewState.data && Date.now() - overviewState.at < 30_000) {
+        return Promise.resolve(overviewState.data);
+      }
+      if (overviewState.promise) return overviewState.promise;
+      const promise = fetch('/dsh-usage-cost/overview', { cache: 'no-store' })
+        .then((r) => r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status })))
+        .catch((err) => ({ ok: false, error: String((err && err.message) || err) }))
+        .then((data) => {
+          overviewState.data = data;
+          overviewState.at = Date.now();
+          overviewState.promise = null;
+          notifyOverview();
+          return data;
+        });
+      overviewState.promise = promise;
+      return promise;
+    }
+
+    function useOverview() {
+      const [data, setData] = useState(overviewState.data);
+      useEffect(() => {
+        let alive = true;
+        const onChange = () => { if (alive) setData(overviewState.data); };
+        overviewState.listeners.add(onChange);
+        if (!overviewState.timer) {
+          overviewState.timer = setInterval(() => {
+            if (overviewState.listeners.size > 0) fetchOverview(true);
+          }, 60_000);
+        }
+        fetchOverview(!overviewState.data).then(onChange, onChange);
+        return () => {
+          alive = false;
+          overviewState.listeners.delete(onChange);
+          if (overviewState.listeners.size === 0 && overviewState.timer) {
+            clearInterval(overviewState.timer);
+            overviewState.timer = null;
+          }
+        };
+      }, []);
+      return data;
+    }
+
+    // ---------- per-session display preferences ----------
+    const DEFAULT_PREFS = { messageMin: 1, messageCap: 10, messageLabelMode: 'range', messageAmountMode: 'usage', totalMin: 1, totalCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day' };
+    const prefsStore = { data: new Map(), listeners: new Map(), inflight: new Map() };
+
+    function notifyPrefs(sessionId) {
+      const set = prefsStore.listeners.get(sessionId || '');
+      if (set) for (const fn of [...set]) { try { fn(); } catch (err) {} }
+    }
+
+    function fetchPrefs(sessionId, force) {
+      const key = sessionId || '';
+      if (!force && prefsStore.data.has(key)) return Promise.resolve(prefsStore.data.get(key));
+      if (prefsStore.inflight.has(key)) return prefsStore.inflight.get(key);
+      const promise = fetch('/dsh-usage-cost/prefs?session=' + encodeURIComponent(key), { cache: 'no-store' })
+        .then((r) => r.json().catch(() => ({ ok: false })))
+        .catch(() => ({ ok: false }))
+        .then((data) => {
+          prefsStore.data.set(key, data);
+          prefsStore.inflight.delete(key);
+          notifyPrefs(key);
+          return data;
+        });
+      prefsStore.inflight.set(key, promise);
+      return promise;
+    }
+
+    function usePrefs(sessionId) {
+      const key = sessionId || '';
+      const [data, setData] = useState(prefsStore.data.get(key) || null);
+      useEffect(() => {
+        let alive = true;
+        let set = prefsStore.listeners.get(key);
+        if (!set) { set = new Set(); prefsStore.listeners.set(key, set); }
+        const onChange = () => { if (alive) setData(prefsStore.data.get(key) || null); };
+        set.add(onChange);
+        setData(prefsStore.data.get(key) || null);
+        fetchPrefs(key, false).then(onChange, onChange);
+        return () => {
+          alive = false;
+          set.delete(onChange);
+          prefsStore.listeners.set(key, set);
+        };
+      }, [key]);
+      return data;
+    }
+
+    async function savePrefs(sessionId, settings, scope, kind) {
+      const key = sessionId || '';
+      const r = await fetch('/dsh-usage-cost/prefs', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: sessionId || undefined, settings, scope: scope || 'session', kind: kind || undefined }),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok || !d || d.ok === false) throw new Error((d && d.error) || ('HTTP ' + r.status));
+      prefsStore.data.set(key, d);
+      notifyPrefs(key);
+      return d;
+    }
+
+    const RANGE_STEPS = [1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100];
+    function autoRange(value, cap, min) {
+      const v = Math.max(0, Number(value) || 0);
+      const max = Math.max(1, Number(cap) || 100);
+      const low = Math.max(0.01, Math.min(max, Number(min) || 1));
+      const steps = [low];
+      for (const r of RANGE_STEPS) if (r > low + 1e-9 && r <= max) steps.push(r);
+      if (steps[steps.length - 1] < max - 1e-9) steps.push(max);
+      for (const r of steps) if (v <= 0.8 * r + 1e-9) return r;
+      return max;
+    }
+
+    function inPeriod(timeMs, period) {
+      const now = Date.now();
+      const t = Number(timeMs) || 0;
+      if (!t || t > now + 60_000) return false;
+      const days = period === 'month' ? 30 : period === 'week' ? 7 : 1;
+      return now - t <= days * 24 * 3600 * 1000;
+    }
+    function periodLabel(period) {
+      return period === 'month' ? '一月' : period === 'week' ? '一周' : '一日';
+    }
+
+    const sessionSpendCache = new WeakMap();
+    function sessionSpendInPeriod(snapshot, period, model) {
+      let cache = sessionSpendCache.get(snapshot);
+      if (!cache) { cache = {}; sessionSpendCache.set(snapshot, cache); }
+      const key = String(period || 'day') + '|' + String(model || '');
+      if (cache[key] !== undefined) return cache[key];
+      let total = 0;
+      try {
+        for (const node of snapshot.nodes.values()) {
+          if (!node || node.kind !== 'assistant-step' || !node.data) continue;
+          const usage = node.data.usage || (node.data.finalNode && node.data.finalNode.usage);
+          if (!usage) continue;
+          const time = node.data.time || (node.data.finalNode && node.data.finalNode.time) || Date.now();
+          if (!inPeriod(time, period)) continue;
+          total += detailOf(usage, time, model).cost;
+        }
+      } catch (err) {}
+      cache[key] = total;
+      return total;
+    }
+
+    const sessionRowsCache = new WeakMap();
+    function sessionRows(snapshot, model) {
+      let cache = sessionRowsCache.get(snapshot);
+      if (!cache) { cache = {}; sessionRowsCache.set(snapshot, cache); }
+      const key = String(model || '');
+      if (cache[key]) return cache[key];
+      const rows = [];
+      try {
+        for (const node of snapshot.nodes.values()) {
+          if (!node || node.kind !== 'assistant-step' || !node.data) continue;
+          const usage = node.data.usage || (node.data.finalNode && node.data.finalNode.usage);
+          if (!usage) continue;
+          const fin = node.data.finalNode;
+          const time = node.data.time || (fin && fin.time) || Date.now();
+          const detail = detailOf(usage, time, model);
+          if (!(detail.cost > 0)) continue;
+          rows.push({
+            messageId: fin && fin.messageId, time, cost: detail.cost,
+            tokens: detail.hit + detail.miss + detail.out, peak: detail.peak,
+          });
+        }
+      } catch (err) {}
+      rows.sort((a, b) => a.time - b.time);
+      cache[key] = rows;
+      return rows;
+    }
+
+    function costBuckets(rows) {
+      let peak = 0, off = 0;
+      for (const row of rows || []) { if (row.peak) peak += row.cost; else off += row.cost; }
+      return { peak, off, total: peak + off };
+    }
+
+    function rangeLabelText(mode, value, range) {
+      if (mode === 'range') return '¥' + fmtRange(range);
+      if (mode === 'combo') return fmtCost(value) + ' / ¥' + fmtRange(range);
+      return fmtCost(value);
+    }
+
+    function rightAmountText(mode, vals) {
+      const one = (kind) => {
+        if (kind === 'usage') return fmtCost(vals.usage);
+        if (kind === 'totalUsage') return fmtCost(vals.totalUsage);
+        if (kind === 'totalBalance') return fmtCost(vals.totalBalance);
+        if (kind === 'balance') return fmtCost(vals.balance);
+        return '';
+      };
+      const parts = String(mode || 'usage').split('/').map((x) => x.replace(/^totalBalance$/, 'totalBalance').replace(/^totalUsage$/, 'totalUsage'));
+      return parts.map(one).filter(Boolean).join(' / ');
+    }
+
+    // ---------- visual state ----------
+    const TONES = {
+      normal: { main: '#e9eaec', track: 'rgba(233,234,236,.16)', text: 'inherit', ring: 'neutral', glow: 'rgba(255,255,255,.26)' },
+      orange: { main: '#f5a524', track: 'rgba(245,165,36,.18)', text: 'inherit', ring: 'orange', glow: 'rgba(245,165,36,.42)' },
+      red: { main: '#f2545b', track: 'rgba(242,84,91,.18)', text: 'inherit', ring: 'red', glow: 'rgba(242,84,91,.42)' },
+      over: { main: '#8f9297', track: 'rgba(143,146,151,.22)', text: '#8f9297', ring: 'over', glow: 'rgba(180,185,195,.18)' },
+    };
+
+    function stateFrom(overview) {
+      const ready = !!(overview && overview.ok !== false);
+      const balObj = ready && overview && overview.balance ? overview.balance : null;
+      const balanceKnown = !!(balObj && balObj.ok === true && Number.isFinite(Number(balObj.total)));
+      const balance = balanceKnown ? Number(balObj.total) : null;
+      return { ready, balance, balanceKnown, balObj };
+    }
+
+    /** Short range label: 0.25 keeps two decimals, everything else one or none. */
+    function fmtRange(value) {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return '0';
+      if (Math.abs(n - 0.25) < 1e-9) return '0.25';
+      return String(Math.round(n * 10) / 10);
+    }
+
+    // ---------- icon ----------
+    function labelUnits(label) {
+      let w = 0;
+      for (const ch of String(label || '')) {
+        if (ch === '%') w += 7.2;
+        else if (ch === '¥') w += 6.4;
+        else if (ch === '.' || ch === ',') w += 2.6;
+        else w += 4.8;
+      }
+      return w;
+    }
+
+    function CoinIcon({ outerFrac, innerFrac, outerToneName, innerLabel, outerLabel }) {
+      const maxW = Math.max(labelUnits(innerLabel), labelUnits(outerLabel));
+      const xMin = 3.5 - maxW - 0.6;
+      const xMax = 19.5 + maxW + 0.6;
+      const vbW = xMax - xMin;
+      const pxW = (vbW * 20 / 24).toFixed(2);
+      const tone = TONES[outerToneName] || TONES.normal;
+      const innerColor = innerFrac > 0.75 ? '#f2545b' : '#8fc7ff';
+      const innerTrack = innerFrac > 0.75 ? 'rgba(242,84,91,.20)' : 'rgba(143,199,255,.18)';
+      const innerGlow = innerFrac > 0.75 ? 'rgba(242,84,91,.42)' : 'rgba(120,190,255,.42)';
+      const oDash = clamp01(outerFrac) * C_OUTER;
+      const iDash = clamp01(innerFrac) * C_INNER;
+      const labelStyle = { fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif' };
+      return h('span', { style: { position: 'relative', display: 'inline-flex', width: pxW + 'px', height: 20, flex: 'none', overflow: 'visible' } },
+        h('svg', { viewBox: xMin.toFixed(1) + ' 0 ' + vbW.toFixed(1) + ' 24', width: pxW, height: 20, 'aria-hidden': true, style: { display: 'block', overflow: 'visible' } },
+          h('circle', { cx: 12, cy: 12, r: 9.3, fill: 'none', stroke: tone.track, strokeWidth: 1.3 }),
+          outerToneName !== 'over' && oDash > 0.0001 ? h('circle', { cx: 12, cy: 12, r: 9.3, fill: 'none', stroke: tone.main, strokeWidth: 1.3, strokeLinecap: 'round', strokeDasharray: oDash + ' ' + Math.max(0, C_OUTER - oDash), transform: 'rotate(-90 12 12)', style: { filter: 'drop-shadow(0 0 2.4px ' + tone.glow + ')' } }) : null,
+          h('circle', { cx: 12, cy: 12, r: 6.6, fill: 'none', stroke: innerTrack, strokeWidth: 1.1 }),
+          iDash > 0.0001 ? h('circle', { cx: 12, cy: 12, r: 6.6, fill: 'none', stroke: innerColor, strokeWidth: 1.3, strokeLinecap: 'round', strokeDasharray: iDash + ' ' + Math.max(0, C_INNER - iDash), transform: 'rotate(-90 12 12)', style: { filter: 'drop-shadow(0 0 2.4px ' + innerGlow + ')' } }) : null,
+          h('g', { transform: 'translate(12 12) scale(0.7) translate(-10 -10)' },
+            h('path', { d: 'M7.4 6.1 L10 10.5 M12.6 6.1 L10 10.5 M10 10.5 V15 M7.4 10.5 H12.6 M7.4 12.8 H12.6', fill: 'none', stroke: tone.main, strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 2px ' + tone.glow + ')' } })),
+          h('polyline', { points: '3.25,5.7 4.8,5.7 6.87,6.87', fill: 'none', stroke: innerColor, strokeWidth: 0.7, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('polyline', { points: '23.6,16.0 23.6,13.4 21.95,12.0', fill: 'none', stroke: tone.main, strokeWidth: 0.8, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('text', { x: 19.5, y: 21.8, fontSize: 8, fontWeight: 400, textAnchor: 'start', fill: tone.main, stroke: '#000', strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, outerLabel),
+          h('text', { x: 3.5, y: 7.5, fontSize: 8, fontWeight: 400, textAnchor: 'end', fill: innerColor, stroke: '#000', strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, innerLabel),
+        ));
+    }
+
+    const RING_TONES = {
+      neutral: { a: '#70757d', b: '#f3f4f6', track: 'rgba(255,255,255,.10)', glow: 'rgba(255,255,255,.18)' },
+      usage: { a: '#4f9eff', b: '#b7dfff', track: 'rgba(143,199,255,.15)', glow: 'rgba(120,190,255,.28)' },
+      red: { a: '#d33c49', b: '#ff8a93', track: 'rgba(242,84,91,.15)', glow: 'rgba(242,84,91,.25)' },
+    };
+    let ringSeq = 0;
+    function Ring({ frac, text, label, tone, size }) {
+      const C = 2 * Math.PI * 46;
+      const dash = clamp01(frac) * C;
+      const g = RING_TONES[tone] || RING_TONES.neutral;
+      const gid = 'ucr' + (++ringSeq) + Math.random().toString(36).slice(2, 6);
+      return h('div', { className: 'uc-ring uc-ring-' + size },
+        h('svg', { viewBox: '0 0 120 120', 'aria-hidden': true },
+          h('defs', null,
+            h('linearGradient', { id: gid, x1: '0', y1: '0', x2: '1', y2: '1' },
+              h('stop', { offset: '0%', stopColor: g.a }), h('stop', { offset: '100%', stopColor: g.b }))),
+          h('circle', { cx: 60, cy: 60, r: 54, fill: 'none', stroke: 'rgba(255,255,255,.07)', strokeWidth: 1, strokeDasharray: '1 5' }),
+          h('circle', { cx: 60, cy: 60, r: 46, fill: 'none', stroke: g.track, strokeWidth: 4 }),
+          h('circle', { cx: 60, cy: 60, r: 46, fill: 'none', stroke: 'url(#' + gid + ')', strokeWidth: 4, strokeLinecap: 'round', strokeDasharray: dash + ' ' + Math.max(0, C - dash), transform: 'rotate(-90 60 60)', style: { filter: 'drop-shadow(0 0 5px ' + g.glow + ')' } })),
+        h('div', { className: 'uc-ring-center' }, h('div', { className: 'uc-ring-pct' }, text), label ? h('div', { className: 'uc-ring-label' }, label) : null));
+    }
+
+    const CSS = `
+      .uc-overlay{position:fixed;inset:0;z-index:4000;background:rgba(0,0,0,.58);display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto}
+      .uc-sheet{width:min(430px,94vw);max-height:92vh;overflow:auto;box-sizing:border-box;background:#1a1b1e;border:1px solid #2c2d32;border-radius:18px;padding:16px 16px 18px;color:#e7e8ea;font-size:13px;line-height:1.55;box-shadow:0 24px 70px rgba(0,0,0,.55);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+      .uc-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+      .uc-title{font-size:15px;font-weight:650}
+      .uc-sub{font-size:11.5px;color:#8d8f95;margin-top:2px}
+      .uc-close{border:0;background:transparent;color:#8d8f95;font-size:21px;line-height:1;padding:0 2px;cursor:pointer}
+      .uc-top{display:flex;justify-content:center;padding:4px 0 0}
+      .uc-pair{display:flex;justify-content:center;align-items:flex-end;gap:14px;padding:0 0 8px}
+      .uc-ring{position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center}
+      .uc-ring svg{display:block;width:100%;height:100%}
+      .uc-ring-top{width:138px;height:138px}
+      .uc-ring-big{width:98px;height:98px}
+      .uc-ring-small{width:76px;height:76px}
+      .uc-ring-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;text-align:center}
+      .uc-ring-pct{font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+      .uc-ring-top .uc-ring-pct{font-size:26px}
+      .uc-ring-big .uc-ring-pct{font-size:19px}
+      .uc-ring-small .uc-ring-pct{font-size:14px}
+      .uc-ring-label{font-size:11px;color:#8d8f95}
+      .uc-ring-small .uc-ring-label{font-size:10px}
+      .uc-rp{transition:stroke-dasharray 1s cubic-bezier(.2,.8,.2,1)}
+      .uc-section{font-size:11.5px;color:#8d8f95;margin:12px 0 7px}
+      .uc-card{border:1px solid #2a2b30;border-radius:12px;background:#151619;padding:10px 12px}
+      .uc-card + .uc-card{margin-top:8px}
+      .uc-row{display:flex;justify-content:space-between;align-items:center;gap:14px}
+      .uc-label{font-size:12.5px;color:#d9dbde}
+      .uc-label .uc-mini{color:#8d8f95;font-size:11px;margin-left:4px}
+      .uc-value{font-size:17px;font-weight:650;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+      .uc-settings{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:9px;padding-top:9px;border-top:1px solid #25262a}
+      .uc-lbl{font-size:11.5px;color:#8d8f95}
+      .uc-seg{display:inline-flex;padding:2px;gap:2px;border-radius:9px;background:#202125;border:1px solid #2a2b30}
+      .uc-seg button{border:0;background:transparent;color:#8d8f95;font:inherit;font-size:11.5px;padding:4px 9px;border-radius:7px;cursor:pointer}
+      .uc-seg button.active{background:#303237;color:#f2f3f4}
+      .uc-input{width:78px;height:30px;padding:0 8px;border-radius:8px;border:1px solid #2a2b30;background:#202125;color:#e7e8ea;font:inherit;font-size:12.5px;outline:none}
+      .uc-input:disabled{opacity:.45}
+      .uc-check{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#d9dbde;cursor:pointer}
+      .uc-input-sm{width:58px}
+      .uc-settings-actions{display:flex;justify-content:flex-end;width:100%;margin-top:8px}
+      .uc-save{border:1px solid #4b4d53;background:#32343a;color:#eef0f2;font:inherit;font-size:12px;padding:6px 12px;border-radius:9px;cursor:pointer}
+      .uc-save:disabled{opacity:.5;cursor:default}
+      .uc-hint{font-size:11px;color:#6f7278;margin-top:7px}
+      .uc-details{display:flex;flex-direction:column;gap:5px}
+      .uc-drow{display:flex;justify-content:space-between;gap:16px;font-size:12px}
+      .uc-drow span:first-child{color:#8d8f95;flex:none}
+      .uc-drow span:last-child{color:#d5d7da;text-align:right;font-variant-numeric:tabular-nums}
+      .uc-mix{margin-top:10px}
+      .uc-mix-head{display:flex;justify-content:space-between;font-size:11px;margin-bottom:4px}
+      .uc-mix-peak-l{color:#f5a524}
+      .uc-mix-off-l{color:#7cc4ff}
+      .uc-mix-bar{display:flex;height:8px;border-radius:999px;overflow:hidden;background:#26272b}
+      .uc-mix-peak{background:linear-gradient(90deg,#e0900f,#ffd27a)}
+      .uc-mix-off{background:linear-gradient(90deg,#4f9eff,#a8d8ff)}
+    `;
+
+    function UsagePage() {
+      const overview = useOverview();
+      const [data, setData] = useState(null);
+      const [error, setError] = useState('');
+      const [loading, setLoading] = useState(true);
+      const [openId, setOpenId] = useState(null);
+      const [details, setDetails] = useState({});
+      const [detailError, setDetailError] = useState('');
+      const [detailLoading, setDetailLoading] = useState('');
+      const [period, setPeriod] = useState('day');
+      useEffect(() => {
+        let alive = true;
+        setLoading(true);
+        fetch('/dsh-usage-cost/usage', { cache: 'no-store' })
+          .then((r) => r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status })))
+          .then((d) => { if (!alive) return; setData(d); setError(d && d.ok === false ? (d.error || '加载失败') : ''); })
+          .catch((err) => { if (alive) setError(String((err && err.message) || err)); })
+          .finally(() => { if (alive) setLoading(false); });
+        return () => { alive = false; };
+      }, []);
+      async function toggleSession(id) {
+        if (openId === id) { setOpenId(null); return; }
+        setOpenId(id); setDetailError('');
+        if (details[id]) return;
+        setDetailLoading(id);
+        try {
+          const r = await fetch('/dsh-usage-cost/usage?session=' + encodeURIComponent(id), { cache: 'no-store' });
+          const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+          if (!d || d.ok === false) throw new Error((d && d.error) || '加载失败');
+          setDetails((prev) => ({ ...prev, [id]: d.session }));
+        } catch (err) { setDetailError(String((err && err.message) || err)); }
+        finally { setDetailLoading(''); }
+      }
+      const cardStyle = { border: '1px solid rgba(128,128,128,.25)', borderRadius: 12, padding: '12px 14px', marginBottom: 10 };
+      const timeOf = (ms) => timeLabel(ms);
+      const sessions = (data && data.sessions) || [];
+      const balance = overview && overview.balance && overview.balance.ok && Number.isFinite(Number(overview.balance.total)) ? fmtMoney(Number(overview.balance.total)) : '—';
+      const periodTotal = data && data.periodTotals && Number.isFinite(Number(data.periodTotals[period])) ? Number(data.periodTotals[period]) : (period === 'day' && data && Number.isFinite(Number(data.todayTotal)) ? Number(data.todayTotal) : null);
+      const periodText = periodTotal === null ? '—' : fmtCost(periodTotal);
+      const allText = data && Number.isFinite(Number(data.allTotal)) ? fmtCost(Number(data.allTotal)) : '—';
+      const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 2, marginBottom: 10 } },
+        [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setPeriod(id), style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: 'pointer', color: 'inherit', background: period === id ? 'rgba(128,128,128,.25)' : 'transparent' } }, label)));
+
+      const top = h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.75 } }, '只读统计：点击会话展开它的全部消息用量。这里不做设置；量程和显示方式在消息图标/总用量图标的设置里改。');
+      const cards = h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 4 } },
+        h('div', { style: { ...cardStyle, flex: '1 1 180px' } },
+          h('div', { style: { fontSize: 11, opacity: 0.6 } }, '最近' + periodLabel(period) + '所有会话已用'),
+          h('div', { style: { fontSize: 21, fontWeight: 650 } }, periodText)),
+        h('div', { style: { ...cardStyle, flex: '1 1 180px' } },
+          h('div', { style: { fontSize: 11, opacity: 0.6 } }, '全部会话累计（部分估算）'),
+          h('div', { style: { fontSize: 21, fontWeight: 650 } }, allText)),
+        h('div', { style: { ...cardStyle, flex: '1 1 160px' } },
+          h('div', { style: { fontSize: 11, opacity: 0.6 } }, '账号总余额'),
+          h('div', { style: { fontSize: 21, fontWeight: 650 } }, balance)));
+
+      const rows = sessions.map((session) => {
+        const open = openId === session.id;
+        const detail = details[session.id];
+        const totalText = (session.estimated ? '≈ ' : '') + fmtCost(session.totalCost || 0);
+        const meta = (session.messageCount ? session.messageCount + ' 条消息' : '用量为估算') + ' · ' + timeOf(session.updatedAt || session.createdAt);
+        const messages = detail ? (detail.messages || []).map((m, i) => h('div', { key: (m.id || 'msg') + '-' + i, style: { display: 'grid', gridTemplateColumns: '112px 54px 1fr 76px', gap: 6, alignItems: 'center', fontSize: 11.5, padding: '4px 0', borderBottom: '1px solid rgba(128,128,128,.12)' } },
+          h('span', { style: { opacity: 0.6 } }, timeOf(m.time)),
+          h('span', { style: { color: m.peak ? '#f5a524' : '#7cc4ff' } }, m.peak ? '峰时' : '闲时'),
+          h('span', { style: { opacity: 0.65, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, fmtTokens(m.tokens) + ' tok · ' + (m.model || '')),
+          h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, fmtCost(m.cost)))) : null;
+        const body = open ? h('div', { style: { borderTop: '1px solid rgba(128,128,128,.2)', padding: '8px 14px 12px' } },
+          detailLoading === session.id ? h('div', { style: { fontSize: 11.5, opacity: 0.6 } }, '正在读取消息用量…') : null,
+          detailError && openId === session.id ? h('div', { style: { fontSize: 11.5, color: '#f2545b' } }, '读取失败：' + detailError) : null,
+          messages ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+            h('div', { style: { fontSize: 10.5, opacity: 0.55, marginBottom: 2 } }, '共 ' + (detail.messages || []).length + ' 条消息'),
+            messages) : null
+        ) : null;
+        return h('div', { key: session.id, style: { ...cardStyle, padding: 0, overflow: 'hidden', marginBottom: 8 } },
+          h('button', { type: 'button', onClick: () => toggleSession(session.id), style: { width: '100%', textAlign: 'left', border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', padding: '10px 14px', font: 'inherit' } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+              h('div', { style: { flex: '1 1 auto', minWidth: 0, fontSize: 12.5, fontWeight: 550, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, session.title || '未命名会话'),
+              h('span', { style: { fontSize: 11, opacity: 0.55, flex: 'none' } }, totalText),
+              h('span', { style: { fontSize: 12, opacity: 0.5, flex: 'none' } }, open ? '▾' : '▸')),
+            h('div', { style: { fontSize: 10.5, opacity: 0.5, marginTop: 3 } }, meta)),
+          body);
+      });
+
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 820 } },
+        top, periodTabs, cards,
+        loading ? h('div', { style: { fontSize: 12, opacity: 0.6 } }, '正在加载会话用量…') : null,
+        error ? h('div', { style: { fontSize: 12, color: '#f2545b' } }, '加载失败：' + error) : null,
+        rows);
+    }
+
+    function hypotheticalCosts(detail) {
+      if (!detail || !detail.prices) return { peak: 0, off: 0 };
+      const p = detail.prices;
+      const calc = (k) => (detail.hit * p.hit[k] + detail.miss * p.miss[k] + detail.out * p.out[k]) / 1e6;
+      return { peak: calc(1), off: calc(0) };
+    }
+    function timeLabel(ms) {
+      const n = Number(ms);
+      if (!Number.isFinite(n) || n <= 0) return '未知';
+      const tz = 8 * 3600 * 1000;
+      const d = new Date(n + tz);
+      const today = new Date(Date.now() + tz);
+      const iso = d.toISOString();
+      if (iso.slice(0, 10) === today.toISOString().slice(0, 10)) return iso.slice(11, 16);
+      return iso.slice(0, 10) + ' ' + iso.slice(11, 16);
+    }
+    function DetailDialog({ kind, detail, prefs, sessionId, cost, totalUsage, sessionTotal, balance, balanceKnown, period, periodRows, allRows, onClose, onSettings }) {
+      const [tab, setTab] = useState('detail');
+      const [viewPeriod, setViewPeriod] = useState(period);
+      const [fullRows, setFullRows] = useState(null);
+      const [fullLoading, setFullLoading] = useState(false);
+      const isTotal = kind === 'total';
+      useEffect(() => {
+        if (!isTotal || !sessionId) return undefined;
+        let alive = true;
+        setFullLoading(true);
+        fetch('/dsh-usage-cost/usage?session=' + encodeURIComponent(sessionId), { cache: 'no-store' })
+          .then((r) => r.json().catch(() => ({ ok: false })))
+          .then((d) => { if (alive && d && d.ok !== false && d.session) setFullRows((d.session.messages || []).map((m) => ({ messageId: m.id, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak }))); })
+          .catch(() => {})
+          .finally(() => { if (alive) setFullLoading(false); });
+        return () => { alive = false; };
+      }, [isTotal, sessionId]);
+      const historyRows = fullRows || allRows;
+      const allViewRows = fullRows || allRows;
+      const effectivePeriodRows = isTotal ? allViewRows.filter((row) => inPeriod(row.time, viewPeriod)) : periodRows;
+      const effectiveSessionTotal = isTotal ? allViewRows.reduce((sum, row) => sum + row.cost, 0) : sessionTotal;
+      const viewCost = isTotal ? effectivePeriodRows.reduce((sum, row) => sum + row.cost, 0) : cost;
+      const cap = isTotal ? prefs.totalCap : prefs.messageCap;
+      const minRange = isTotal ? prefs.totalMin : prefs.messageMin;
+      const innerRange = autoRange(viewCost, cap, minRange);
+      const sessionRange = autoRange(effectiveSessionTotal, prefs.totalCap, prefs.totalMin);
+      const balanceRange = autoRange(balance, prefs.totalCap, prefs.totalMin);
+      const innerRed = viewCost / innerRange > 0.75;
+      const sessionRed = effectiveSessionTotal / sessionRange > 0.75;
+      const buckets = costBuckets(effectivePeriodRows);
+      const actualPeak = detail && detail.peak ? viewCost : 0;
+      const actualOff = detail && !detail.peak ? viewCost : 0;
+      const tokenRows = isTotal ? effectivePeriodRows.reduce((a, r) => a + r.tokens, 0) : (detail ? detail.hit + detail.miss + detail.out : 0);
+      const peakShare = buckets.total > 0 ? buckets.peak / buckets.total * 100 : 0;
+      const offShare = buckets.total > 0 ? 100 - peakShare : 0;
+      const tabBtn = (id, text) => h('button', {
+        type: 'button', onClick: () => setTab(id),
+        style: { border: 0, background: tab === id ? 'rgba(255,255,255,.10)' : 'transparent', color: tab === id ? '#f2f3f4' : '#8d8f95', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer' },
+      }, text);
+      const detailPane = h(React.Fragment, null,
+        h('div', { className: 'uc-top' },
+          h(Ring, { frac: balanceKnown ? balance / balanceRange : 0, text: balanceKnown ? fmtMoney(balance) : '—', label: '总余额', tone: 'neutral', size: 'top' })),
+        h('div', { className: 'uc-pair' },
+          h(Ring, { frac: viewCost / innerRange, text: fmtCost(viewCost), label: isTotal ? '本期限用量' : '本条消息', tone: innerRed ? 'red' : 'usage', size: 'small' }),
+          h(Ring, { frac: effectiveSessionTotal / sessionRange, text: fmtCost(effectiveSessionTotal), label: '本会话累计', tone: sessionRed ? 'red' : 'usage', size: 'big' })),
+        h('div', { className: 'uc-card' },
+          h('div', { className: 'uc-row' },
+            h('div', { className: 'uc-label' }, isTotal ? '本期限用量' : '本条消息', isTotal ? h('span', { className: 'uc-mini' }, periodLabel(viewPeriod)) : null),
+            h('div', { className: 'uc-value' }, fmtCost(viewCost))),
+          h('div', { className: 'uc-drow', style: { marginTop: 6 } }, h('span', null, '本会话累计'), h('span', null, fmtCost(effectiveSessionTotal))),
+          h('div', { className: 'uc-drow' }, h('span', null, '总余额'), h('span', null, balanceKnown ? fmtMoney(balance) : '未知')),
+          h('div', { className: 'uc-drow' }, h('span', null, 'Tokens'), h('span', null, fmtTokens(tokenRows)))),
+        isTotal
+          ? h('div', { className: 'uc-card' },
+              h('div', { className: 'uc-row' },
+                h('div', { className: 'uc-label' }, '峰时 / 闲时费用'),
+                h('div', { className: 'uc-value', style: { fontSize: 12 } }, fmtCost(buckets.peak) + ' / ' + fmtCost(buckets.off))),
+              h('div', { className: 'uc-mix' },
+                h('div', { className: 'uc-mix-head' },
+                  h('span', { className: 'uc-mix-peak-l' }, '峰时 ' + fmtCost(buckets.peak) + ' · ' + fmtPct(peakShare)),
+                  h('span', { className: 'uc-mix-off-l' }, '闲时 ' + fmtCost(buckets.off) + ' · ' + fmtPct(offShare))),
+                h('div', { className: 'uc-mix-bar' },
+                  h('div', { className: 'uc-mix-peak', style: { width: peakShare + '%' } }),
+                  h('div', { className: 'uc-mix-off', style: { width: offShare + '%' } }))),
+              h('div', { className: 'uc-drow', style: { marginTop: 8 } }, h('span', null, '峰时费用'), h('span', null, fmtCost(buckets.peak))),
+              h('div', { className: 'uc-drow' }, h('span', null, '闲时费用'), h('span', null, fmtCost(buckets.off))))
+          : h('div', { className: 'uc-card' },
+              h('div', { className: 'uc-row' }, h('div', { className: 'uc-label' }, '时段'), h('div', { className: 'uc-value', style: { fontSize: 12 } }, detail && detail.peak ? '峰时' : '闲时')),
+              h('div', { className: 'uc-drow', style: { marginTop: 6 } }, h('span', null, '峰时费用'), h('span', null, fmtCost(actualPeak))),
+              h('div', { className: 'uc-drow' }, h('span', null, '闲时费用'), h('span', null, fmtCost(actualOff))),
+              h('div', { className: 'uc-drow' }, h('span', null, '当前实际费用'), h('span', null, fmtCost(viewCost)))),
+        detail ? h('div', { className: 'uc-section' }, '本条消息') : null,
+        detail ? h('div', { className: 'uc-card' },
+          h('div', { className: 'uc-details' },
+            h('div', { className: 'uc-drow' }, h('span', null, '缓存命中'), h('span', null, fmtTokens(detail.hit) + ' tok × ¥' + detail.prices.hit[detail.peak ? 1 : 0] + '/M')),
+            h('div', { className: 'uc-drow' }, h('span', null, '未缓存命中'), h('span', null, fmtTokens(detail.miss) + ' tok × ¥' + detail.prices.miss[detail.peak ? 1 : 0] + '/M')),
+            h('div', { className: 'uc-drow' }, h('span', null, '输出'), h('span', null, fmtTokens(detail.out) + ' tok × ¥' + detail.prices.out[detail.peak ? 1 : 0] + '/M')),
+            h('div', { className: 'uc-drow' }, h('span', null, '模型'), h('span', null, detail.info && detail.info.model ? detail.info.model : '—')))) : null,
+      );
+      const historyPane = h('div', null,
+        h('div', { className: 'uc-hint', style: { marginTop: 0, marginBottom: 8 } }, fullLoading ? '正在读取完整会话的全部消息…' : '当前会话的全部助手消息（按时间从早到晚）。'),
+        historyRows.length === 0 ? h('div', { className: 'uc-hint' }, '还没有可统计的消息。') : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+          historyRows.map((row, idx) => h('div', { key: (row.messageId || 'm') + '-' + idx, style: { display: 'grid', gridTemplateColumns: '110px 54px 1fr 62px', gap: 6, alignItems: 'center', fontSize: 11.5, padding: '5px 0', borderBottom: '1px solid #25262a' } },
+            h('span', { style: { color: '#8d8f95' } }, timeLabel(row.time)),
+            h('span', { style: { color: row.peak ? '#f5a524' : '#7cc4ff' } }, row.peak ? '峰时' : '闲时'),
+            h('span', { style: { color: '#8d8f95', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.messageId || '消息'),
+            h('span', { style: { textAlign: 'right', color: '#d5d7da', fontVariantNumeric: 'tabular-nums' } }, fmtCost(row.cost))))));
+      return h('div', { className: 'uc-overlay', onClick: onClose },
+        h('style', null, CSS),
+        h('div', { className: 'uc-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': isTotal ? '总用量明细' : '消息用量明细', onClick: (e) => e.stopPropagation() },
+          h('div', { className: 'uc-head' },
+            h('div', null,
+              h('div', { className: 'uc-title' }, isTotal ? '总用量明细' : '消息用量明细'),
+              h('div', { className: 'uc-sub' }, isTotal ? '本会话累计、峰谷费用和逐条历史' : '本条消息用量与峰谷费用')),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
+              h('button', { type: 'button', onClick: onSettings, style: { border: '1px solid #3a3c42', background: 'transparent', color: '#c9ccd1', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer' } }, '设置'),
+              h('button', { type: 'button', className: 'uc-close', onClick: onClose, 'aria-label': '关闭' }, '×'))),
+          isTotal ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, margin: '8px 0 2px', flexWrap: 'wrap' } },
+            h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid #2a2b30', borderRadius: 9, padding: 2 } },
+              [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setViewPeriod(id), style: { border: 0, background: viewPeriod === id ? 'rgba(255,255,255,.10)' : 'transparent', color: viewPeriod === id ? '#f2f3f4' : '#8d8f95', borderRadius: 7, padding: '4px 8px', font: 'inherit', fontSize: 11.5, cursor: 'pointer' } }, label))),
+            tabBtn('detail', '明细'), tabBtn('history', '消息历史')) : null,
+          tab === 'history' && isTotal ? historyPane : detailPane));
+    }
+
+    function IconSettings({ kind, prefs, sessionId, values, onClose }) {
+      const isTotal = kind === 'total';
+      const base = prefs || DEFAULT_PREFS;
+      const baseMin = isTotal ? base.totalMin : base.messageMin;
+      const baseCap = isTotal ? base.totalCap : base.messageCap;
+      const baseLabel = isTotal ? base.totalLabelMode : base.messageLabelMode;
+      const baseAmount = isTotal ? base.totalAmountMode : base.messageAmountMode;
+      const [minVal, setMinVal] = useState(String(baseMin));
+      const [cap, setCap] = useState(String(baseCap));
+      const [labelMode, setLabelMode] = useState(baseLabel);
+      const [amountMode, setAmountMode] = useState(baseAmount);
+      const [period, setPeriod] = useState(base.period);
+      const [busy, setBusy] = useState(false);
+      const [note, setNote] = useState('');
+      useEffect(() => {
+        setMinVal(String(baseMin));
+        setCap(String(baseCap));
+        setLabelMode(baseLabel);
+        setAmountMode(baseAmount);
+        setPeriod(base.period);
+      }, [isTotal, baseMin, baseCap, baseLabel, baseAmount, base.period]);
+      async function save(scope) {
+        const minValue = Number(minVal), capValue = Number(cap);
+        const lo = isTotal ? 1 : 1, hi = isTotal ? 100 : 10;
+        if (!Number.isFinite(minValue) || minValue < 0.5 || minValue > hi) { setNote('最小值需要 0.5–' + hi + ' 元'); return; }
+        if (!Number.isFinite(capValue) || capValue < lo || capValue > hi) { setNote('最大值需要 ' + lo + '–' + hi + ' 元'); return; }
+        if (minValue > capValue) { setNote('最小值不能大于最大值'); return; }
+        setBusy(true); setNote('');
+        try {
+          const settings = { ...base };
+          if (isTotal) {
+            settings.totalMin = minValue; settings.totalCap = capValue;
+            settings.totalLabelMode = labelMode; settings.totalAmountMode = amountMode;
+            settings.period = period;
+          } else {
+            settings.messageMin = minValue; settings.messageCap = capValue;
+            settings.messageLabelMode = labelMode; settings.messageAmountMode = amountMode;
+          }
+          const effectiveScope = (!sessionId) ? 'global' : scope;
+          await savePrefs(sessionId, settings, effectiveScope, kind);
+          setNote('已保存'); onClose();
+        } catch (err) { setNote('保存失败：' + String((err && err.message) || err)); }
+        finally { setBusy(false); }
+      }
+      const selStyle = { height: 30, borderRadius: 8, border: '1px solid #2a2b30', background: '#202125', color: '#e7e8ea', font: 'inherit', fontSize: 12.5, padding: '0 8px' };
+      return h('div', { className: 'uc-overlay', onClick: onClose },
+        h('style', null, CSS),
+        h('div', { className: 'uc-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': isTotal ? '总用量图标设置' : '消息图标设置', onClick: (e) => e.stopPropagation() },
+          h('div', { className: 'uc-head' },
+            h('div', null,
+              h('div', { className: 'uc-title' }, isTotal ? '总用量图标设置' : '消息图标设置'),
+              h('div', { className: 'uc-sub' }, isTotal ? '本会话专属设置；内圈固定为本会话累计用量' : '本会话专属设置；内圈固定为本条消息用量')),
+            h('button', { type: 'button', className: 'uc-close', onClick: onClose, 'aria-label': '关闭' }, '×')),
+          h('div', { className: 'uc-hint' }, isTotal
+            ? '内圈：本会话累计 ' + fmtCost(values.totalUsage) + '（固定不可设）；外圈：总余额 ' + fmtCost(values.outerValue)
+            : '内圈：本条消息 ' + fmtCost(values.messageCost) + '（固定不可设）；外圈：总余额 ' + fmtCost(values.outerValue)),
+          h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '最小值'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.5, max: isTotal ? 100 : 10, step: 0.5, value: minVal, onChange: (e) => setMinVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '最大值'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, max: isTotal ? 100 : 10, step: 1, value: cap, onChange: (e) => setCap(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '元'),
+            isTotal ? h('div', { className: 'uc-seg' },
+              h('button', { type: 'button', className: period === 'day' ? 'active' : '', onClick: () => setPeriod('day') }, '一日'),
+              h('button', { type: 'button', className: period === 'week' ? 'active' : '', onClick: () => setPeriod('week') }, '一周'),
+              h('button', { type: 'button', className: period === 'month' ? 'active' : '', onClick: () => setPeriod('month') }, '一月')) : null),
+          h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '量程标签'),
+            h('select', { style: selStyle, value: labelMode, onChange: (e) => setLabelMode(e.target.value) },
+              h('option', { value: 'range' }, '量程'), h('option', { value: 'value' }, '当前值'),
+              h('option', { value: 'snapshot' }, '当时值（快照）'), h('option', { value: 'combo' }, '数字 / 量程'))),
+          h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '右侧金额'),
+            h('select', { style: selStyle, value: amountMode, onChange: (e) => setAmountMode(e.target.value) },
+              h('option', { value: 'usage' }, '用量'), h('option', { value: 'totalUsage' }, '总用量'),
+              h('option', { value: 'totalBalance' }, '总余额'), h('option', { value: 'balance' }, '余额'),
+              h('option', { value: 'usage/totalUsage' }, '用量 / 总用量'), h('option', { value: 'usage/balance' }, '用量 / 余额'),
+              h('option', { value: 'totalUsage/balance' }, '总用量 / 余额'))),
+          h('div', { className: 'uc-hint' }, note || '最小值/最大值、周期和显示模式保存后生效；消息图标和总用量图标的设置互不影响。第三模式「数字 / 量程」会自动隐藏右侧金额。'),
+          h('div', { className: 'uc-settings-actions' },
+            h('button', { type: 'button', className: 'uc-save', onClick: onClose }, '取消'),
+            h('button', { type: 'button', className: 'uc-save', disabled: busy, onClick: () => save('session') }, busy ? '保存中…' : '保存到本会话'),
+            h('button', { type: 'button', className: 'uc-save', disabled: busy, onClick: () => save('all') }, '保存到所有会话'))));
+    }
+
+    const SNAPSHOT_EPOCH_KEY = 'dsh-usage-cost:snap-epoch';
+    const SNAPSHOT_PREFIX = 'dsh-usage-cost:snap:';
+    function snapshotEpoch() {
+      try {
+        if (typeof localStorage === 'undefined') return 0;
+        let n = Number(localStorage.getItem(SNAPSHOT_EPOCH_KEY));
+        if (!Number.isFinite(n) || n <= 0) { n = Date.now(); localStorage.setItem(SNAPSHOT_EPOCH_KEY, String(n)); }
+        return n;
+      } catch (err) { return 0; }
+    }
+    function snapshotKey(sessionId, messageId) {
+      return SNAPSHOT_PREFIX + encodeURIComponent(sessionId || '') + ':' + encodeURIComponent(messageId || '');
+    }
+    function readSnapshot(key) {
+      try {
+        if (typeof localStorage === 'undefined') return null;
+        const raw = localStorage.getItem(key);
+        if (!raw) return null;
+        const obj = JSON.parse(raw);
+        return obj && Number.isFinite(Number(obj.usage)) ? obj : null;
+      } catch (err) { return null; }
+    }
+    function writeSnapshot(key, value) {
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem(key, JSON.stringify(value)); } catch (err) {}
+    }
+    const SNAPSHOT_EPOCH = snapshotEpoch();
+
+    function MoneyButton({ kind, detail, useChat, sessionId, currentModel, messageId, messageTime }) {
+      const [open, setOpen] = useState(false);
+      const [settingsOpen, setSettingsOpen] = useState(false);
+      const overview = useOverview();
+      const prefsResp = usePrefs(sessionId);
+      const prefs = (prefsResp && prefsResp.effective) || DEFAULT_PREFS;
+      const st = stateFrom(overview);
+      const totalMode = kind === 'total';
+      const labelMode = totalMode ? prefs.totalLabelMode : prefs.messageLabelMode;
+      const amountMode = totalMode ? prefs.totalAmountMode : prefs.messageAmountMode;
+      const minRange = totalMode ? prefs.totalMin : prefs.messageMin;
+      const chatHook = typeof useChat === 'function' ? useChat : function () { return 0; };
+      const totalUsage = chatHook((snapshot) => sessionSpendInPeriod(snapshot, prefs.period, currentModel));
+      const usageRows = chatHook((snapshot) => sessionRows(snapshot, currentModel));
+      const messageCost = detail ? detail.cost : 0;
+      const [messageSnapshot, setMessageSnapshot] = useState(null);
+
+      useEffect(() => {
+        if (totalMode || !messageId) { setMessageSnapshot(null); return; }
+        const key = snapshotKey(sessionId, messageId);
+        const existing = readSnapshot(key);
+        if (existing) { setMessageSnapshot(existing); return; }
+        const time = Number(messageTime) || 0;
+        if (time >= SNAPSHOT_EPOCH && messageCost > 0 && totalUsage > 0 && st.balanceKnown) {
+          const snap = {
+            usage: messageCost, totalUsage,
+            balance: st.balanceKnown ? st.balance : null,
+            period: prefs.period, at: Date.now(),
+          };
+          writeSnapshot(key, snap);
+          setMessageSnapshot(snap);
+        } else {
+          setMessageSnapshot(null);
+        }
+      }, [totalMode, sessionId, messageId, messageTime, messageCost, totalUsage, st.balanceKnown, st.balance, prefs.period]);
+
+      useEffect(() => {
+        if (!open && !settingsOpen) return;
+        fetchOverview(true);
+        const onKey = (e) => { if (e.key === 'Escape') { setOpen(false); setSettingsOpen(false); } };
+        if (typeof document !== 'undefined') document.addEventListener('keydown', onKey);
+        return () => { if (typeof document !== 'undefined') document.removeEventListener('keydown', onKey); };
+      }, [open, settingsOpen]);
+
+      const periodRows = usageRows.filter((row) => inPeriod(row.time, prefs.period));
+      const sessionTotal = usageRows.reduce((sum, row) => sum + row.cost, 0);
+      const useSnapshot = labelMode === 'snapshot' && !totalMode && messageSnapshot;
+      const showUsage = useSnapshot ? Number(messageSnapshot.usage) : (totalMode ? totalUsage : messageCost);
+      const showTotalUsage = useSnapshot ? Number(messageSnapshot.totalUsage) : totalUsage;
+      const showBalance = useSnapshot
+        ? (Number.isFinite(Number(messageSnapshot.balance)) ? Number(messageSnapshot.balance) : null)
+        : (st.balanceKnown ? st.balance : null);
+      const cap = totalMode ? prefs.totalCap : prefs.messageCap;
+      const innerRange = autoRange(showUsage, cap, minRange);
+      const outerValue = showBalance === null ? 0 : Math.max(0, showBalance);
+      const outerRange = autoRange(outerValue, cap, minRange);
+      const innerFrac = clamp01(showUsage / innerRange);
+      const outerFrac = clamp01(outerValue / outerRange);
+      const outerToneName = outerValue > outerRange + 1e-9 ? 'over' : 'normal';
+      const innerLabel = rangeLabelText(labelMode, showUsage, innerRange);
+      const outerLabel = rangeLabelText(labelMode, outerValue, outerRange);
+      const rightText = labelMode === 'combo' ? '' : rightAmountText(amountMode, {
+        usage: totalMode ? showTotalUsage : showUsage,
+        totalUsage: showTotalUsage,
+        totalBalance: showBalance === null ? 0 : showBalance,
+        balance: outerValue,
+      });
+
+      if (totalMode) {
+        if (!st.ready) return null;
+      } else if (!detail) {
+        return null;
+      }
+
+      const cost = totalMode ? showTotalUsage : showUsage;
+      const tone = TONES[outerToneName] || TONES.normal;
+      const over = outerToneName === 'over';
+      const title = '外圈 ' + (over ? '余额不足' : '量程 ' + outerLabel) + ' · 内圈 ' + innerLabel + ' · ' + fmtCost(cost) + '，点击设置';
+
+      const button = h('button', {
+        type: 'button', 'data-dsh-usage-cost': kind,
+        title, 'aria-label': title, 'aria-haspopup': 'dialog', 'aria-expanded': open,
+        onClick: () => { setSettingsOpen(false); setOpen((v) => !v); },
+        style: {
+          display: 'inline-flex', alignItems: 'center', gap: 4, padding: 0, margin: 0, border: 0,
+          background: 'transparent', color: over ? tone.text : 'inherit', cursor: 'pointer',
+          font: 'inherit', fontSize: 9, fontWeight: 400, lineHeight: 1.2, opacity: 0.88, whiteSpace: 'nowrap',
+          fontVariantNumeric: 'tabular-nums', flex: 'none', order: kind === 'message' ? 999 : undefined,
+        },
+      }, h(CoinIcon, {
+        outerFrac, innerFrac, outerToneName, innerLabel, outerLabel,
+      }),
+      rightText ? h('span', { style: { fontWeight: 400, lineHeight: 1 } }, rightText) : null);
+
+      const detailDialog = open ? h(DetailDialog, {
+        kind, detail: detail || null, prefs, sessionId, cost,
+        totalUsage, sessionTotal, balance: st.balanceKnown ? st.balance : null, balanceKnown: st.balanceKnown,
+        period: prefs.period, periodRows, allRows: usageRows,
+        onClose: () => setOpen(false),
+        onSettings: () => { setOpen(false); setSettingsOpen(true); },
+      }) : null;
+      const settingsDialog = settingsOpen ? h(IconSettings, {
+        kind, prefs, sessionId, onClose: () => setSettingsOpen(false),
+        values: { messageCost: messageCost, totalUsage, outerValue },
+      }) : null;
+      const dialog = detailDialog || settingsDialog;
+      const canPortal = ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined';
+      return h(React.Fragment, null, button, dialog && (canPortal ? ReactDOM.createPortal(dialog, document.body) : dialog));
+    }
+
+    function UsageCostPill({ useProjection, useChat, sessionId }) {
+      const usage = useProjection('tokenUsage');
+      const sel = useProjection('modelSelection');
+      const currentModel = sel && ((sel.next && sel.next.model) || (sel.lastUsed && sel.lastUsed.model)) || undefined;
+      const detail = usage ? detailOf(usage, Date.now(), currentModel) : null;
+      return h(MoneyButton, { kind: 'total', detail, useChat, sessionId, currentModel });
+    }
+
+    function AssistantMessageCost({ messageId, useChat, useProjection, sessionId }) {
+      const modelSel = useProjection('modelSelection');
+      const currentModel = modelSel && ((modelSel.next && modelSel.next.model) || (modelSel.lastUsed && modelSel.lastUsed.model)) || undefined;
+      const data = useChat((snapshot) => {
+        try {
+          for (const node of snapshot.nodes.values()) {
+            if (node && node.kind === 'assistant-step' && node.data) {
+              const fin = node.data.finalNode;
+              if (fin && fin.messageId === messageId) return node.data;
+            }
+          }
+        } catch (err) {}
+        return undefined;
+      });
+      const model = useChat((snapshot) => {
+        try {
+          if (!data || data.turn === undefined) return undefined;
+          const keys = snapshot.locations.getTurn(data.turn);
+          for (let i = keys.length - 1; i >= 0; i--) {
+            const node = snapshot.nodes.get(keys[i]);
+            if (node && node.kind === 'turn-tail' && node.data && node.data.tokenUsage
+              && Array.isArray(node.data.tokenUsage.routes) && node.data.tokenUsage.routes.length === 1) {
+              const route = node.data.tokenUsage.routes[0];
+              if (route && route.model) return route.model;
+            }
+          }
+        } catch (err) {}
+        return undefined;
+      });
+      if (!data) return null;
+      const usage = data.usage || (data.finalNode && data.finalNode.usage) || {};
+      const detail = detailOf(usage, data.time || (data.finalNode && data.finalNode.time) || Date.now(), model || currentModel);
+      return h(MoneyButton, { kind: 'message', detail, useChat, sessionId, currentModel, messageId, messageTime: data.time || (data.finalNode && data.finalNode.time) || 0 });
+    }
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock', id: 'usage-cost', order: 2,
+        }, UsageCostPill));
+        ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
+          name: 'conversation.chat.assistant-actions', id: 'usage-cost', order: 5,
+        }, AssistantMessageCost));
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section', id: 'usage-cost', order: 30, label: '用量',
+        }, UsagePage));
+      },
+    };
+  },
+});

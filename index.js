@@ -1,0 +1,624 @@
+/**
+ * Host half of dsh-usage-cost:
+ *   - /dsh-usage-cost/overview  account balance (new icon UI ignores legacy limits)
+ *   - /dsh-usage-cost/prefs     global + per-session display preferences
+ *   - /dsh-usage-cost/fx        USD→CNY reference rate
+ * Rendering stays in client.js. All routes require DSH's signed browser cookie.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export const inject = ['webServer', 'connection'];
+
+const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+
+function sendJson(res, status, value) {
+  try {
+    const body = Buffer.from(JSON.stringify(value), 'utf8');
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': String(body.length) });
+    res.end(body);
+  } catch {}
+}
+
+function readJson(req, limit = 16 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) { reject(new Error('request body too large')); req.destroy(); return; }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) { resolve({}); return; }
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { reject(new Error('invalid JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+const PREFS_PATH = path.join(DSH_HOME, 'dsh-usage-cost-prefs.json');
+const WHALE_LEDGER = path.join(DSH_HOME, '.dshw-usage.json');
+const DEFAULT_PREFS = {
+  messageMin: 1, messageCap: 10, messageLabelMode: 'range', messageAmountMode: 'usage',
+  totalMin: 1, totalCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day',
+};
+const KIND_FIELDS = {
+  message: ['messageMin', 'messageCap', 'messageLabelMode', 'messageAmountMode'],
+  total: ['totalMin', 'totalCap', 'totalLabelMode', 'totalAmountMode', 'period'],
+};
+const LABEL_MODES = new Set(['range', 'value', 'snapshot', 'combo']);
+const AMOUNT_MODES = new Set([
+  'usage', 'totalUsage', 'totalBalance', 'balance',
+  'usage/totalUsage', 'usage/balance', 'totalUsage/balance',
+]);
+
+function clampNumber(v, lo, hi, fallback) {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= lo && n <= hi ? n : fallback;
+}
+
+function normalizePrefs(raw, base) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const b = base && typeof base === 'object' ? base : DEFAULT_PREFS;
+  const messageCap = clampNumber(src.messageCap, 1, 10, b.messageCap);
+  const totalCap = clampNumber(src.totalCap, 1, 100, b.totalCap);
+  const messageMin = clampNumber(src.messageMin, 0.5, messageCap, b.messageMin);
+  const totalMin = clampNumber(src.totalMin, 0.5, totalCap, b.totalMin);
+  const legacyLabel = LABEL_MODES.has(src.labelMode) ? src.labelMode : undefined;
+  const legacyAmount = AMOUNT_MODES.has(src.amountMode) ? src.amountMode : undefined;
+  const label = (key) => LABEL_MODES.has(src[key]) ? src[key] : (legacyLabel || b[key]);
+  const amount = (key) => AMOUNT_MODES.has(src[key]) ? src[key] : (legacyAmount || b[key]);
+  return {
+    messageMin, messageCap,
+    messageLabelMode: label('messageLabelMode'), messageAmountMode: amount('messageAmountMode'),
+    totalMin, totalCap,
+    totalLabelMode: label('totalLabelMode'), totalAmountMode: amount('totalAmountMode'),
+    period: src.period === 'month' ? 'month' : src.period === 'week' ? 'week' : src.period === 'day' ? 'day' : b.period,
+  };
+}
+
+function emptyPrefsFile() {
+  return { version: 1, global: { ...DEFAULT_PREFS }, sessions: {}, knownSessions: [] };
+}
+
+function loadPrefsFile() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(PREFS_PATH, 'utf8'));
+    const out = emptyPrefsFile();
+    out.global = normalizePrefs(raw && raw.global, DEFAULT_PREFS);
+    if (raw && raw.sessions && typeof raw.sessions === 'object') {
+      for (const [id, value] of Object.entries(raw.sessions)) {
+        if (typeof id === 'string' && id) out.sessions[id] = normalizePrefs(value, out.global);
+      }
+    }
+    if (Array.isArray(raw && raw.knownSessions)) {
+      out.knownSessions = [...new Set(raw.knownSessions.filter((x) => typeof x === 'string' && x))];
+    }
+    return out;
+  } catch {
+    return emptyPrefsFile();
+  }
+}
+
+function savePrefsFile(file) {
+  try {
+    fs.mkdirSync(DSH_HOME, { recursive: true });
+    fs.writeFileSync(PREFS_PATH, JSON.stringify(file, null, 2), { mode: 0o600 });
+    return true;
+  } catch (err) {
+    console.warn('[dsh-usage-cost] cannot save prefs:', err && err.message);
+    return false;
+  }
+}
+
+function prefsFor(file, sessionId) {
+  let session = file.sessions[sessionId] ? { ...file.sessions[sessionId] } : null;
+  const effective = normalizePrefs(session || file.global, file.global);
+  return { session, effective };
+}
+
+function prefsResponse(file, sessionId) {
+  const p = prefsFor(file, sessionId);
+  return {
+    ok: true, sessionId: sessionId || null,
+    global: file.global, session: p.session, effective: p.effective,
+    knownSessions: file.knownSessions.length,
+  };
+}
+
+function parseSessionId(value) {
+  return typeof value === 'string' && value && value.length <= 256 ? value : '';
+}
+
+const FX_TTL = 12 * 3600 * 1000;
+let fxCache = { value: null, at: 0, promise: null };
+
+function fxParse(json, kind) {
+  try {
+    if (kind === 'frankfurter') return Number(json && json.rates && json.rates.CNY);
+    if (kind === 'erapi') return Number(json && json.rates && json.rates.CNY);
+    if (kind === 'fawaz') return Number(json && json.usd && json.usd.cny);
+  } catch {}
+  return NaN;
+}
+
+function fetchJson(url) {
+  return fetch(url, { headers: { 'User-Agent': 'dsh-usage-cost/1.0' } }).then((r) => {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  });
+}
+
+/** USD→CNY reference rate. Free public APIs are daily, not tick-by-tick. */
+async function usdCnyRate() {
+  if (fxCache.value && Date.now() - fxCache.at < FX_TTL) return fxCache.value;
+  if (fxCache.promise) return fxCache.promise;
+  const sources = [
+    ['frankfurter', 'https://api.frankfurter.dev/v1/latest?base=USD&symbols=CNY', 'frankfurter'],
+    ['open.er-api', 'https://open.er-api.com/v6/latest/USD', 'erapi'],
+    ['fawazahmed', 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json', 'fawaz'],
+  ];
+  fxCache.promise = (async () => {
+    const errors = [];
+    for (const [name, url, kind] of sources) {
+      try {
+        const rate = fxParse(await fetchJson(url), kind);
+        if (Number.isFinite(rate) && rate > 0) return { usdCny: rate, source: name, updatedAt: Date.now() };
+        errors.push(name + '：汇率字段无效');
+      } catch (err) {
+        errors.push(name + '：' + String((err && err.message) || err));
+      }
+    }
+    if (fxCache.value) return { ...fxCache.value, stale: true, error: errors.join('；') };
+    return { usdCny: 7.2, source: 'fallback', updatedAt: Date.now(), stale: true, error: errors.join('；') };
+  })();
+  try {
+    const result = await fxCache.promise;
+    fxCache.value = result;
+    fxCache.at = Date.now();
+    return result;
+  } finally {
+    fxCache.promise = null;
+  }
+}
+
+export function apply(ctx) {
+  const webServer = ctx.webServer;
+  const connection = ctx.connection;
+  let sessionQuery = null;
+  let projectionCache = null;
+  try { sessionQuery = ctx.get ? ctx.get('sessionQuery') : null; projectionCache = ctx.get ? ctx.get('sessionProjectionCache') : null; } catch { sessionQuery = null; projectionCache = null; }
+  let credentials;
+  try { credentials = ctx.get ? ctx.get('credentials') : undefined; } catch { credentials = undefined; }
+
+  const balanceCache = { value: null, at: 0, key: '' };
+
+  async function resolveApiKey() {
+    try {
+      if (credentials && typeof credentials.resolve === 'function') {
+        const hit = await credentials.resolve('DEEPSEEK_API_KEY');
+        if (hit && hit.value) return String(hit.value);
+        if (typeof hit === 'string' && hit) return hit;
+      }
+    } catch {}
+    try {
+      if (process.env.DEEPSEEK_API_KEY) return process.env.DEEPSEEK_API_KEY;
+    } catch {}
+    return '';
+  }
+
+  /** DSH account-login balance (deepseekAccount service), used when there is no API key. */
+  async function accountBalance() {
+    let account = null;
+    try { account = typeof ctx.get === 'function' ? ctx.get('deepseekAccount') : null; } catch { account = null; }
+    if (!account || typeof account.getBalance !== 'function') return { value: null, diag: '当前 DSH 没有账号余额服务' };
+    let timer;
+    try {
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('账号余额接口超时')), 6000); });
+      const result = await Promise.race([account.getBalance({
+        version: String(process.env.DSH_CLIENT_VERSION || process.env.DSH_VERSION || '') || 'unknown',
+        locale: String(process.env.DSH_LOCALE || '') || 'zh_CN',
+        timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
+      }), timeout]);
+      if (!result) return { value: null, diag: '未登录 DeepSeek 账号（没有账号凭据）' };
+      if (result.status !== 'ready') return { value: null, diag: '账号余额接口未就绪（' + String(result.status || 'unknown') + '）' };
+      const norm = Array.isArray(result.value) ? result.value : [];
+      const bonus = Array.isArray(result.bonusWallets) ? result.bonusWallets : [];
+      const usable = (w) => w && Number.isFinite(Number(w.balance));
+      const all = [...norm, ...bonus].filter(usable);
+      if (all.length === 0) return { value: null, diag: '账号没有余额钱包' };
+      const curOf = (w) => String((w && w.currency) || 'CNY').toUpperCase();
+      const nonzero = all.filter((w) => Number(w.balance) > 0);
+      const pick = nonzero.find((w) => curOf(w) === 'CNY') || nonzero[0]
+        || all.find((w) => curOf(w) === 'CNY') || all[0];
+      const currency = curOf(pick);
+      const sumOf = (list) => list.filter((w) => usable(w) && curOf(w) === currency)
+        .reduce((sum, w) => sum + Number(w.balance), 0);
+      const toppedUp = sumOf(norm);
+      const granted = sumOf(bonus);
+      return {
+        value: {
+          ok: true, source: 'deepseek-account', currency,
+          total: Number((toppedUp + granted).toFixed(6)),
+          toppedUp: Number(toppedUp.toFixed(6)), granted: Number(granted.toFixed(6)),
+          available: true, observedAt: Date.now(),
+          note: '来自 DSH 账号登录态的余额接口',
+        },
+        diag: '',
+      };
+    } catch (err) {
+      return { value: null, diag: '账号余额接口失败：' + String((err && err.message) || err).slice(0, 160) };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function deepseekBalance() {
+    const key = await resolveApiKey();
+    if (!key) return null;
+    const resp = await fetch('https://api.deepseek.com/user/balance', {
+      headers: { Authorization: `Bearer ${key}` },
+    });
+    const text = await resp.text();
+    if (!resp.ok) throw new Error(`余额接口失败（HTTP ${resp.status}）：${text.slice(0, 200)}`);
+    let data;
+    try { data = JSON.parse(text); } catch { throw new Error('余额接口响应不是 JSON'); }
+    const infos = Array.isArray(data.balance_infos) ? data.balance_infos : [];
+    const pick = infos.find((x) => x && x.currency === 'CNY') || infos[0];
+    if (!pick) throw new Error('余额响应里没有 balance_infos');
+    return {
+      ok: true, source: 'deepseek-api', currency: pick.currency || 'CNY',
+      total: Number(pick.total_balance), granted: Number(pick.granted_balance) || 0,
+      toppedUp: Number(pick.topped_up_balance) || 0, available: data.is_available !== false,
+      observedAt: Date.now(),
+    };
+  }
+
+  async function balance() {
+    const key = await resolveApiKey();
+    const cacheKey = key ? key.slice(-8) : 'no-key';
+    if (balanceCache.value && balanceCache.key === cacheKey && Date.now() - balanceCache.at < 25_000) return balanceCache.value;
+    let value = null;
+    const errors = [];
+    try {
+      value = await deepseekBalance();
+    } catch (err) {
+      errors.push('API key 余额接口：' + String((err && err.message) || err).slice(0, 160));
+    }
+    if (!value) {
+      const account = await accountBalance();
+      if (account.value) value = account.value;
+      else if (account.diag) errors.push('账号余额接口：' + account.diag);
+    }
+    if (!value) {
+      value = {
+        ok: false,
+        error: errors.length ? errors.join('；') : '未配置 DEEPSEEK_API_KEY，且 DSH 账号未登录或余额接口不可用',
+      };
+    }
+    balanceCache.value = value; balanceCache.at = Date.now(); balanceCache.key = cacheKey;
+    return value;
+  }
+
+  async function overview() {
+    const bal = await balance();
+    return { ok: true, balance: bal };
+  }
+
+  const isLocalHost = (req) => {
+    try {
+      const host = String(req.headers.host || '').split(':')[0].replace(/^\[|\]$/g, '');
+      return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    } catch { return false; }
+  };
+
+  const guard = (req, res) => {
+    if (!isLocalHost(req) || req.headers['sec-fetch-site'] === 'cross-site') { sendJson(res, 403, { ok: false, error: 'forbidden' }); return false; }
+    let rejected = true;
+    try {
+      const verdict = typeof connection.requestRejection === 'function'
+        ? connection.requestRejection(req)
+        : ('rejection' in connection.admit(req) ? connection.admit(req).rejection : undefined);
+      rejected = verdict !== undefined && verdict !== null && verdict !== false;
+    } catch { rejected = true; }
+    if (rejected) { sendJson(res, 401, { ok: false, error: 'unauthorized' }); return false; }
+    return true;
+  };
+
+  ctx.effect(() => webServer.register({
+    kind: 'exact', path: '/dsh-usage-cost/overview',
+    handler: async (req, res) => {
+      try {
+        if (!guard(req, res)) return;
+        if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+        sendJson(res, 200, await overview());
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
+      }
+    },
+  }));
+
+  ctx.effect(() => webServer.register({
+    kind: 'exact', path: '/dsh-usage-cost/balance',
+    handler: async (req, res) => {
+      try {
+        if (!guard(req, res)) return;
+        if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+        sendJson(res, 200, await balance());
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
+      }
+    },
+  }));
+
+  ctx.effect(() => webServer.register({
+    kind: 'exact', path: '/dsh-usage-cost/fx',
+    handler: async (req, res) => {
+      try {
+        if (!guard(req, res)) return;
+        if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+        sendJson(res, 200, { ok: true, ...(await usdCnyRate()) });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
+      }
+    },
+  }));
+
+
+  ctx.effect(() => webServer.register({
+    kind: 'exact', path: '/dsh-usage-cost/prefs',
+    handler: async (req, res) => {
+      try {
+        if (!guard(req, res)) return;
+        if (req.method === 'GET') {
+          const sessionId = parseSessionId(new URL(req.url || '/', 'http://localhost').searchParams.get('session'));
+          const file = loadPrefsFile();
+          if (sessionId && !file.knownSessions.includes(sessionId)) {
+            file.knownSessions.push(sessionId);
+            savePrefsFile(file);
+          }
+          sendJson(res, 200, prefsResponse(file, sessionId));
+          return;
+        }
+        if (req.method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+        const body = await readJson(req);
+        const sessionId = parseSessionId(body.sessionId);
+        const scope = body.scope === 'all' ? 'all' : body.scope === 'global' ? 'global' : 'session';
+        const file = loadPrefsFile();
+        if (sessionId && !file.knownSessions.includes(sessionId)) file.knownSessions.push(sessionId);
+        const kind = body.kind === 'message' || body.kind === 'total' ? body.kind : '';
+        const applyKind = (base, merged) => {
+          if (!kind) return merged;
+          const next = { ...base };
+          for (const field of KIND_FIELDS[kind]) next[field] = merged[field];
+          return normalizePrefs(next, file.global);
+        };
+        if (scope === 'global') {
+          const base = file.global;
+          const merged = normalizePrefs(body.settings, base);
+          file.global = kind ? applyKind(base, merged) : merged;
+        } else if (scope === 'all') {
+          const base = sessionId && file.sessions[sessionId] ? file.sessions[sessionId] : file.global;
+          const merged = normalizePrefs(body.settings, base);
+          const ids = new Set(file.knownSessions);
+          if (sessionId) ids.add(sessionId);
+          for (const id of ids) {
+            const current = file.sessions[id] || file.global;
+            file.sessions[id] = kind ? applyKind(current, merged) : { ...merged };
+          }
+        } else {
+          if (!sessionId) { sendJson(res, 400, { ok: false, error: '缺少 sessionId' }); return; }
+          const base = file.sessions[sessionId] || file.global;
+          const merged = normalizePrefs(body.settings, base);
+          file.sessions[sessionId] = kind ? applyKind(base, merged) : merged;
+        }
+        if (!savePrefsFile(file)) { sendJson(res, 500, { ok: false, error: '无法保存用量显示设置' }); return; }
+        sendJson(res, 200, prefsResponse(file, sessionId));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: String((err && err.message) || err) });
+      }
+    },
+  }));
+
+
+
+
+
+  const USAGE_PRICES = {
+    flash: { hit: [0.02, 0.04], miss: [1, 2], out: [4, 8] },
+    pro: { hit: [0.15, 0.3], miss: [4.5, 9], out: [13.5, 27] },
+  };
+  const USAGE_HOLIDAYS = new Set([
+    '2026-01-01', '2026-01-02', '2026-01-03', '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19',
+    '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23', '2026-04-04', '2026-04-05', '2026-04-06',
+    '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05', '2026-06-19', '2026-06-20', '2026-06-21',
+    '2026-09-25', '2026-09-26', '2026-09-27', '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05',
+    '2026-10-06', '2026-10-07',
+  ]);
+  const BJ_OFFSET = 8 * 3600 * 1000;
+  function usageNum(v) { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; }
+  function usageDateKey(ms) { return new Date(ms + BJ_OFFSET).toISOString().slice(0, 10); }
+  function usagePeak(ms) {
+    const bj = new Date(ms + BJ_OFFSET);
+    const dow = bj.getUTCDay();
+    if (dow === 0 || dow === 6 || USAGE_HOLIDAYS.has(bj.toISOString().slice(0, 10))) return false;
+    const h = bj.getUTCHours();
+    return (h >= 9 && h < 12) || (h >= 14 && h < 18);
+  }
+  function usageDetail(usage, time, model) {
+    const name = String(model || 'deepseek-flash');
+    const p = /pro/i.test(name) ? USAGE_PRICES.pro : USAGE_PRICES.flash;
+    const peak = usagePeak(time);
+    const k = peak ? 1 : 0;
+    const hit = usageNum(usage && usage.cacheReadTokens);
+    const uncached = usage && usage.uncachedInputTokens !== undefined ? usageNum(usage.uncachedInputTokens) : usageNum(usage && usage.inputTokens);
+    const miss = uncached + usageNum(usage && usage.cacheWriteTokens);
+    const out = usageNum(usage && usage.outputTokens);
+    const cost = (hit * p.hit[k] + miss * p.miss[k] + out * p.out[k]) / 1e6;
+    return { cost, tokens: hit + miss + out, peak, model: name };
+  }
+  function usageMessages(events) {
+    let model = 'deepseek-flash';
+    let title = '';
+    const messages = [];
+    for (const ev of events || []) {
+      if (ev.type === 'request/header') {
+        const m = ev.data && ev.data.header && ev.data.header.config && ev.data.header.config.model;
+        if (m) model = String(m);
+      } else if (ev.type === 'session/title') {
+        if (ev.data && ev.data.title) title = String(ev.data.title);
+      } else if (ev.type === 'assistant/message') {
+        const time = Number(ev.time) || 0;
+        const d = usageDetail(ev.data && ev.data.usage || {}, time, model);
+        messages.push({
+          id: ev.data && ev.data.message && ev.data.message.id || null,
+          time, cost: d.cost, tokens: d.tokens, model: d.model, peak: d.peak,
+        });
+      }
+    }
+    return { title, messages };
+  }
+  async function readSessionUsage(record) {
+    const id = record.header && record.header.id;
+    if (!id) return null;
+    try {
+      const read = await sessionQuery.readSession(id);
+      const parsed = usageMessages(read.events);
+      if (!parsed.messages.length) return null;
+      return {
+        id, title: parsed.title || '未命名会话',
+        createdAt: read.session && read.session.createdAt || 0,
+        cwd: read.session && read.session.cwd || '',
+        messages: parsed.messages,
+      };
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function estimateUsageCost(tokens, model) {
+    if (!tokens) return 0;
+    const p = /pro/i.test(String(model || 'deepseek-flash')) ? USAGE_PRICES.pro : USAGE_PRICES.flash;
+    const hit = usageNum(tokens.cacheReadTokens);
+    const miss = usageNum(tokens.uncachedInputTokens);
+    const out = usageNum(tokens.outputTokens);
+    // Historical cached projections have no peak flag; average the peak/off-peak prices.
+    const avg = (arr) => (arr[0] + arr[1]) / 2;
+    return (hit * avg(p.hit) + miss * avg(p.miss) + out * avg(p.out)) / 1e6;
+  }
+  function ledgerToday() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(WHALE_LEDGER, 'utf8'));
+      const key = usageDateKey(Date.now());
+      const history = raw.history && typeof raw.history === 'object' ? raw.history : {};
+      let v = Number(history[key]);
+      if (!Number.isFinite(v)) v = raw.date === key ? Number(raw.todayUsage) : 0;
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    } catch (err) { return 0; }
+  }
+  function ledgerPeriodTotals() {
+    const totals = { day: 0, week: 0, month: 0 };
+    try {
+      const raw = JSON.parse(fs.readFileSync(WHALE_LEDGER, 'utf8'));
+      const history = raw.history && typeof raw.history === 'object' ? raw.history : {};
+      const dayKey = usageDateKey(Date.now());
+      const today = Number(history[dayKey]);
+      const todayUsage = Number.isFinite(today) ? today : (raw.date === dayKey ? Number(raw.todayUsage) || 0 : 0);
+      for (let offset = 0; offset < 30; offset++) {
+        const key = usageDateKey(Date.now() - offset * 24 * 3600 * 1000);
+        const v = offset === 0 ? todayUsage : Number(history[key]) || 0;
+        if (offset < 1) totals.day += v;
+        if (offset < 7) totals.week += v;
+        totals.month += v;
+      }
+    } catch (err) {}
+    return totals;
+  }
+  let usageCache = { at: 0, promise: null, data: null };
+  async function loadAllSessionUsage(force) {
+    if (!sessionQuery) throw new Error('sessionQuery unavailable');
+    if (!force && usageCache.data && Date.now() - usageCache.at < 30_000) return usageCache.data;
+    if (usageCache.promise) return usageCache.promise;
+    usageCache.promise = (async () => {
+      const records = await sessionQuery.listSessions();
+      const roots = records.filter((r) => r.header && !r.header.parentSession && !(Number(r.header.delegationDepth) > 0));
+      const sessions = [];
+      let todayTotal = ledgerToday();
+      let allTotal = 0;
+      const todayKey = usageDateKey(Date.now());
+      for (const record of roots) {
+        const header = record.header;
+        let title = '未命名会话';
+        let totalCost = 0;
+        let todayCost = 0;
+        let messageCount = 0;
+        let estimated = true;
+        let tokens = 0;
+        if (record.live) {
+          const exact = await readSessionUsage(record);
+          if (exact) {
+            title = exact.title;
+            const vals = exact.messages;
+            totalCost = vals.reduce((a, m) => a + m.cost, 0);
+            todayCost = vals.filter((m) => usageDateKey(m.time) === todayKey).reduce((a, m) => a + m.cost, 0);
+            messageCount = vals.length;
+            tokens = vals.reduce((a, m) => a + m.tokens, 0);
+            estimated = false;
+          }
+        }
+        if (estimated) {
+          let cached = null;
+          try { cached = projectionCache && projectionCache.cachedSnapshot(header, ['tokenUsage', 'title']); } catch (err) {}
+          const values = cached && cached.values || {};
+          if (typeof values.title === 'string' && values.title) title = values.title;
+          const tu = values.tokenUsage;
+          if (tu) {
+            totalCost = estimateUsageCost(tu, 'deepseek-flash');
+            tokens = usageNum(tu.uncachedInputTokens) + usageNum(tu.cacheReadTokens) + usageNum(tu.cacheWriteTokens) + usageNum(tu.outputTokens);
+          }
+        }
+        allTotal += totalCost;
+        sessions.push({
+          id: header.id, title, createdAt: header.createdAt || 0, updatedAt: header.createdAt || 0,
+          cwd: header.cwd || '', totalCost, todayCost, messageCount, tokens, estimated,
+        });
+      }
+      const periodTotals = ledgerPeriodTotals();
+      return { todayTotal: periodTotals.day, allTotal, today: todayKey, periodTotals, sessions };
+    })();
+    try {
+      const data = await usageCache.promise;
+      usageCache = { at: Date.now(), promise: null, data };
+      return data;
+    } catch (err) {
+      usageCache.promise = null;
+      throw err;
+    }
+  }
+
+  ctx.effect(() => webServer.register({
+    kind: 'exact', path: '/dsh-usage-cost/usage',
+    handler: async (req, res) => {
+      try {
+        if (!guard(req, res)) return;
+        if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+        if (!sessionQuery) { sendJson(res, 503, { ok: false, error: '会话查询服务不可用' }); return; }
+        const url = new URL(req.url || '/', 'http://localhost');
+        const id = url.searchParams.get('session');
+        if (id) {
+          const record = (await sessionQuery.listSessions()).find((r) => r.header && r.header.id === id);
+          const session = record ? await readSessionUsage(record) : null;
+          if (!session) { sendJson(res, 404, { ok: false, error: '会话不存在或没有用量' }); return; }
+          sendJson(res, 200, { ok: true, session: { id: session.id, title: session.title, messages: session.messages } });
+          return;
+        }
+        sendJson(res, 200, { ok: true, ...(await loadAllSessionUsage(false)) });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
+      }
+    },
+  }));
+
+}
