@@ -180,7 +180,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- per-session display preferences ----------
-    const DEFAULT_PREFS = { messageInnerMin: 1, messageInnerCap: 10, messageOuterMin: 1, messageOuterCap: 10, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 1, totalInnerCap: 100, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day', currency: 'CNY' };
+    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 5, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day', currency: 'CNY' };
     const prefsStore = { data: new Map(), listeners: new Map(), inflight: new Map() };
 
     function notifyPrefs(sessionId) {
@@ -275,16 +275,53 @@ window.__ModuleLoader__.load({
       return data || { usdCny: 7.2, source: 'fallback', updatedAt: 0, stale: true };
     }
 
-    const RANGE_STEPS = [1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100];
-    function autoRange(value, cap, min) {
+    // 内圈量程：0.25、0.5，之后为 1、2、3…（每次 +1）；外圈量程：1、5、10、15…（5 一档）；
+    // 最大量程没有上限，由用户设置，且不小于最小值。
+    function innerMinimum(v) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return undefined;
+      if (Math.abs(n - 0.25) < 1e-9) return 0.25;
+      if (Math.abs(n - 0.5) < 1e-9) return 0.5;
+      if (n >= 1 && Math.abs(n - Math.round(n)) < 1e-9) return Math.round(n);
+      return undefined;
+    }
+    function outerMinimum(v) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return undefined;
+      if (Math.abs(n - 1) < 1e-9) return 1;
+      if (n >= 5 && Math.abs(n / 5 - Math.round(n / 5)) < 1e-9) return Math.round(n);
+      return undefined;
+    }
+    function autoRange(value, cap, min, ring) {
+      const isOuter = ring === 'outer';
+      const floor = isOuter ? 1 : 0.25;
+      const defCap = isOuter ? 100 : 5;
       const v = Math.max(0, Number(value) || 0);
-      const max = Math.max(1, Number(cap) || 100);
-      const low = Math.max(0.01, Math.min(max, Number(min) || 1));
-      const steps = [low];
-      for (const r of RANGE_STEPS) if (r > low + 1e-9 && r <= max) steps.push(r);
-      if (steps[steps.length - 1] < max - 1e-9) steps.push(max);
-      for (const r of steps) if (v <= 0.8 * r + 1e-9) return r;
-      return max;
+      let max = Number(cap);
+      if (!Number.isFinite(max) || max < floor) max = defCap;
+      let low = isOuter ? outerMinimum(min) : innerMinimum(min);
+      if (low === undefined) low = floor;
+      if (low > max) low = max;
+      if (v <= 0.8 * low + 1e-9) return low;
+      const need = v / 0.8;
+      let r;
+      if (isOuter) {
+        if (low < 5 - 1e-9) r = need <= 5 + 1e-9 ? 5 : Math.ceil(need / 5 - 1e-9) * 5;
+        else r = Math.ceil(need / 5 - 1e-9) * 5;
+        if (r < low) r = low;
+      }
+      else if (low < 0.5 - 1e-9) {
+        if (need <= 0.5 + 1e-9) r = 0.5;
+        else if (need <= 1 + 1e-9) r = 1;
+        else r = Math.ceil(need - 1e-9);
+      } else if (low < 1 - 1e-9) {
+        if (need <= 1 + 1e-9) r = 1;
+        else r = Math.ceil(need - 1e-9);
+      } else {
+        r = Math.max(low, Math.ceil(need - 1e-9));
+      }
+      if (!Number.isFinite(r) || r > max + 1e-9) return max;
+      return r;
     }
 
     function inPeriod(timeMs, period) {
@@ -622,7 +659,7 @@ window.__ModuleLoader__.load({
       const periodTotal = data && data.periodTotals && Number.isFinite(Number(data.periodTotals[period])) ? Number(data.periodTotals[period]) : (period === 'day' && data && Number.isFinite(Number(data.todayTotal)) ? Number(data.todayTotal) : null);
       const periodText = periodTotal === null ? '—' : fmtCost(periodTotal, currency, fxRate);
       const allText = data && Number.isFinite(Number(data.allTotal)) ? fmtCost(Number(data.allTotal), currency, fxRate) : '—';
-      const ringRange = autoRange(periodTotal || 0, prefs.totalInnerCap, prefs.totalInnerMin);
+      const ringRange = autoRange(periodTotal || 0, prefs.totalInnerCap, prefs.totalInnerMin, 'inner');
       const ringFrac = periodTotal ? Math.max(0, periodTotal / ringRange) : 0;
       const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, marginBottom: 10, background: 'rgba(128,128,128,.10)' } },
         [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setPeriod(id), style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: 'pointer', color: 'inherit', background: period === id ? 'rgba(128,128,128,.28)' : 'transparent' } }, label)));
@@ -756,9 +793,9 @@ window.__ModuleLoader__.load({
       const innerMin = isTotal ? prefs.totalInnerMin : prefs.messageInnerMin;
       const outerCap = isTotal ? prefs.totalOuterCap : prefs.messageOuterCap;
       const outerMin = isTotal ? prefs.totalOuterMin : prefs.messageOuterMin;
-      const innerRange = autoRange(viewCost, innerCap, innerMin);
-      const sessionRange = autoRange(effectiveSessionTotal, innerCap, innerMin);
-      const balanceRange = autoRange(balance, outerCap, outerMin);
+      const innerRange = autoRange(viewCost, innerCap, innerMin, 'inner');
+      const sessionRange = autoRange(effectiveSessionTotal, innerCap, innerMin, 'inner');
+      const balanceRange = autoRange(balance, outerCap, outerMin, 'outer');
       const innerRed = viewCost / innerRange > 0.75;
       const sessionRed = effectiveSessionTotal / sessionRange > 0.75;
       const buckets = costBuckets(effectivePeriodRows);
@@ -867,18 +904,21 @@ window.__ModuleLoader__.load({
         setAmountMode(baseAmount);
         setPeriod(base.period);
       }, [isTotal, baseInnerMin, baseInnerCap, baseOuterMin, baseOuterCap, baseLabel, baseAmount, base.period]);
-      function parseRange(minText, capText, label) {
-        const hi = isTotal ? 100 : 10;
-        const minValue = Number(minText), capValue = Number(capText);
-        if (!Number.isFinite(minValue) || minValue < 0.5 || minValue > hi) return { error: label + '最小值需要 0.5–' + hi + ' 元' };
-        if (!Number.isFinite(capValue) || capValue < 1 || capValue > hi) return { error: label + '最大值需要 1–' + hi + ' 元' };
-        if (minValue > capValue) return { error: label + '最小值不能大于最大值' };
+      function parseRange(minText, capText, label, ring) {
+        const minValue = ring === 'outer' ? outerMinimum(minText) : innerMinimum(minText);
+        if (minValue === undefined) {
+          return { error: label + (ring === 'outer' ? '最小值需要是 1、5、10、15…（5 元一档）' : '最小值需要是 0.25、0.5 或 ≥1 的整数') };
+        }
+        const capValue = Number(capText);
+        if (!Number.isFinite(capValue) || capValue < minValue) {
+          return { error: label + '最大值需要不小于最小值（无上限）' };
+        }
         return { min: minValue, cap: capValue };
       }
       function buildSettings(currencyValue) {
-        const inner = parseRange(innerMinVal, innerCapVal, '内圈');
+        const inner = parseRange(innerMinVal, innerCapVal, '内圈', 'inner');
         if (inner.error) return inner;
-        const outer = parseRange(outerMinVal, outerCapVal, '外圈');
+        const outer = parseRange(outerMinVal, outerCapVal, '外圈', 'outer');
         if (outer.error) return outer;
         const settings = { ...base, currency: currencyValue };
         if (isTotal) {
@@ -930,16 +970,16 @@ window.__ModuleLoader__.load({
           h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '内圈'),
             h('span', { className: 'uc-lbl' }, '最小值'),
-            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.5, max: isTotal ? 100 : 10, step: 0.5, value: innerMinVal, onChange: (e) => setInnerMinVal(e.target.value) }),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 0.25, value: innerMinVal, onChange: (e) => setInnerMinVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '最大值'),
-            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, max: isTotal ? 100 : 10, step: 1, value: innerCapVal, onChange: (e) => setInnerCapVal(e.target.value) }),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 'any', value: innerCapVal, onChange: (e) => setInnerCapVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '元')),
           h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '外圈'),
             h('span', { className: 'uc-lbl' }, '最小值'),
-            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.5, max: isTotal ? 100 : 10, step: 0.5, value: outerMinVal, onChange: (e) => setOuterMinVal(e.target.value) }),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 5, value: outerMinVal, onChange: (e) => setOuterMinVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '最大值'),
-            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, max: isTotal ? 100 : 10, step: 1, value: outerCapVal, onChange: (e) => setOuterCapVal(e.target.value) }),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 'any', value: outerCapVal, onChange: (e) => setOuterCapVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '元')),
           isTotal ? h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '周期'),
@@ -971,7 +1011,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'uc-drow' }, h('span', null, ''), h('span', null, '峰时 ' + fmtUnitPrice(PRICES.flash.hit[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.miss[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.out[1], 'USD', fxRate))),
             h('div', { className: 'uc-drow' }, h('span', null, 'Pro'), h('span', null, '闲时 ' + fmtUnitPrice(PRICES.pro.hit[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.miss[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.out[0], 'USD', fxRate))),
             h('div', { className: 'uc-drow' }, h('span', null, ''), h('span', null, '峰时 ' + fmtUnitPrice(PRICES.pro.hit[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.miss[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.out[1], 'USD', fxRate)))),
-          h('div', { className: 'uc-hint' }, note || '四个量程（消息内圈/外圈、总用量内圈/外圈）各自独立；周期和显示模式保存后生效。量程输入按人民币；显示金额按所选币种换算。第三模式「数字 / 量程」会自动隐藏右侧金额。'),
+          h('div', { className: 'uc-hint' }, note || '内圈最小值：0.25、0.5、1、2、3…；外圈最小值：1、5、10、15…（5 元一档）；四套量程的最大值都可自行设置（无上限）。四个圈的量程各自独立；周期和显示模式保存后生效。量程输入按人民币；显示金额按所选币种换算。'),
           h('div', { className: 'uc-settings-actions' },
             h('button', { type: 'button', className: 'uc-save', onClick: onClose }, '取消'),
             h('button', { type: 'button', className: 'uc-save', disabled: busy, onClick: () => save('session') }, busy ? '保存中…' : '保存到本会话'),
@@ -1064,9 +1104,9 @@ window.__ModuleLoader__.load({
       const showBalance = useSnapshot
         ? (Number.isFinite(Number(messageSnapshot.balance)) ? Number(messageSnapshot.balance) : null)
         : (st.balanceKnown ? st.balance : null);
-      const innerRange = autoRange(showUsage, innerCap, innerMin);
+      const innerRange = autoRange(showUsage, innerCap, innerMin, 'inner');
       const outerValue = showBalance === null ? 0 : Math.max(0, showBalance);
-      const outerRange = autoRange(outerValue, outerCap, outerMin);
+      const outerRange = autoRange(outerValue, outerCap, outerMin, 'outer');
       const innerFrac = clamp01(showUsage / innerRange);
       const outerFrac = clamp01(outerValue / outerRange);
       const outerToneName = outerValue > outerRange + 1e-9 ? 'over' : 'normal';

@@ -43,10 +43,10 @@ function readJson(req, limit = 16 * 1024) {
 const PREFS_PATH = path.join(DSH_HOME, 'dsh-usage-cost-prefs.json');
 const WHALE_LEDGER = path.join(DSH_HOME, '.dshw-usage.json');
 const DEFAULT_PREFS = {
-  messageInnerMin: 1, messageInnerCap: 10,
-  messageOuterMin: 1, messageOuterCap: 10,
+  messageInnerMin: 0.25, messageInnerCap: 5,
+  messageOuterMin: 1, messageOuterCap: 100,
   messageLabelMode: 'range', messageAmountMode: 'usage',
-  totalInnerMin: 1, totalInnerCap: 100,
+  totalInnerMin: 0.25, totalInnerCap: 5,
   totalOuterMin: 1, totalOuterCap: 100,
   totalLabelMode: 'range', totalAmountMode: 'usage',
   period: 'day', currency: 'CNY',
@@ -61,31 +61,43 @@ const AMOUNT_MODES = new Set([
   'usage/totalUsage', 'usage/balance', 'totalUsage/balance',
 ]);
 
-function clampNumber(v, lo, hi, fallback) {
+// 内圈最小量程只接受 0.25、0.5 或 ≥1 的整数；外圈最小量程只接受 1、5、10、15…（1 或 5 的倍数）。
+// 最大量程没有上限（用户可自由设置），但必须不小于最小值。
+function innerMinimum(v) {
   const n = Number(v);
-  return Number.isFinite(n) && n >= lo && n <= hi ? n : fallback;
+  if (!Number.isFinite(n)) return undefined;
+  if (Math.abs(n - 0.25) < 1e-9) return 0.25;
+  if (Math.abs(n - 0.5) < 1e-9) return 0.5;
+  if (n >= 1 && Math.abs(n - Math.round(n)) < 1e-9) return Math.round(n);
+  return undefined;
+}
+
+function outerMinimum(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return undefined;
+  if (Math.abs(n - 1) < 1e-9) return 1;
+  if (n >= 5 && Math.abs(n / 5 - Math.round(n / 5)) < 1e-9) return Math.round(n);
+  return undefined;
 }
 
 function normalizePrefs(raw, base) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const b = base && typeof base === 'object' ? base : DEFAULT_PREFS;
-  const firstNumber = (...values) => {
-    for (const v of values) {
-      if (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))) return Number(v);
-    }
-    return undefined;
-  };
-  // 四个圈的量程各自独立。旧版 messageMin/messageCap、totalMin/totalCap 仍作迁移来源：
-  // 新字段缺失时，先读来源对象的旧字段，再读基线的旧字段，最后用默认值。
-  const range = (minKey, capKey, legacyMinKey, legacyCapKey, hi, defMin, defCap) => {
-    const cap = clampNumber(firstNumber(src[capKey], src[legacyCapKey], b[capKey], b[legacyCapKey], defCap), 1, hi, defCap);
-    const min = clampNumber(firstNumber(src[minKey], src[legacyMinKey], b[minKey], b[legacyMinKey], defMin), 0.5, cap, Math.min(defMin, cap));
+  // 四个圈的最小/最大量程各自独立。旧版 messageMin/messageCap/totalMin/totalCap 不再使用；
+  // 新字段缺失时用基线或默认值补全（0.25/5、1/100），确保界面上总有预填值。
+  const range = (minKey, capKey, ring, defMin, defCap) => {
+    const readMin = ring === 'outer' ? outerMinimum : innerMinimum;
+    const min = readMin(src[minKey]) ?? readMin(b[minKey]) ?? defMin;
+    const srcCap = Number(src[capKey]);
+    const baseCap = Number(b[capKey]);
+    const cap = Number.isFinite(srcCap) && srcCap >= min ? srcCap
+      : (Number.isFinite(baseCap) && baseCap >= min ? baseCap : Math.max(defCap, min));
     return { min, cap };
   };
-  const messageInner = range('messageInnerMin', 'messageInnerCap', 'messageMin', 'messageCap', 10, 1, 10);
-  const messageOuter = range('messageOuterMin', 'messageOuterCap', 'messageMin', 'messageCap', 10, 1, 10);
-  const totalInner = range('totalInnerMin', 'totalInnerCap', 'totalMin', 'totalCap', 100, 1, 100);
-  const totalOuter = range('totalOuterMin', 'totalOuterCap', 'totalMin', 'totalCap', 100, 1, 100);
+  const messageInner = range('messageInnerMin', 'messageInnerCap', 'inner', 0.25, 5);
+  const messageOuter = range('messageOuterMin', 'messageOuterCap', 'outer', 1, 100);
+  const totalInner = range('totalInnerMin', 'totalInnerCap', 'inner', 0.25, 5);
+  const totalOuter = range('totalOuterMin', 'totalOuterCap', 'outer', 1, 100);
   const legacyLabel = LABEL_MODES.has(src.labelMode) ? src.labelMode : undefined;
   const legacyAmount = AMOUNT_MODES.has(src.amountMode) ? src.amountMode : undefined;
   const label = (key) => LABEL_MODES.has(src[key]) ? src[key] : (legacyLabel || b[key]);
