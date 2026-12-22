@@ -16,7 +16,9 @@ const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 function sendJson(res, status, value) {
   try {
     const body = Buffer.from(JSON.stringify(value), 'utf8');
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': String(body.length) });
+    // DSH 0.2.0-rc.2 的 gzip 中间件：带 Content-Length 且小于 1024 字节的响应在客户端接受 gzip 时会挂起；
+    // 不主动写 Content-Length，让响应走压缩/分块路径（实测小响应可正常返回）。
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(body);
   } catch {}
 }
@@ -41,12 +43,17 @@ function readJson(req, limit = 16 * 1024) {
 const PREFS_PATH = path.join(DSH_HOME, 'dsh-usage-cost-prefs.json');
 const WHALE_LEDGER = path.join(DSH_HOME, '.dshw-usage.json');
 const DEFAULT_PREFS = {
-  messageMin: 1, messageCap: 10, messageLabelMode: 'range', messageAmountMode: 'usage',
-  totalMin: 1, totalCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day', currency: 'CNY',
+  messageInnerMin: 1, messageInnerCap: 10,
+  messageOuterMin: 1, messageOuterCap: 10,
+  messageLabelMode: 'range', messageAmountMode: 'usage',
+  totalInnerMin: 1, totalInnerCap: 100,
+  totalOuterMin: 1, totalOuterCap: 100,
+  totalLabelMode: 'range', totalAmountMode: 'usage',
+  period: 'day', currency: 'CNY',
 };
 const KIND_FIELDS = {
-  message: ['messageMin', 'messageCap', 'messageLabelMode', 'messageAmountMode'],
-  total: ['totalMin', 'totalCap', 'totalLabelMode', 'totalAmountMode', 'period'],
+  message: ['messageInnerMin', 'messageInnerCap', 'messageOuterMin', 'messageOuterCap', 'messageLabelMode', 'messageAmountMode'],
+  total: ['totalInnerMin', 'totalInnerCap', 'totalOuterMin', 'totalOuterCap', 'totalLabelMode', 'totalAmountMode', 'period'],
 };
 const LABEL_MODES = new Set(['range', 'value', 'snapshot', 'combo']);
 const AMOUNT_MODES = new Set([
@@ -62,18 +69,33 @@ function clampNumber(v, lo, hi, fallback) {
 function normalizePrefs(raw, base) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const b = base && typeof base === 'object' ? base : DEFAULT_PREFS;
-  const messageCap = clampNumber(src.messageCap, 1, 10, b.messageCap);
-  const totalCap = clampNumber(src.totalCap, 1, 100, b.totalCap);
-  const messageMin = clampNumber(src.messageMin, 0.5, messageCap, b.messageMin);
-  const totalMin = clampNumber(src.totalMin, 0.5, totalCap, b.totalMin);
+  const firstNumber = (...values) => {
+    for (const v of values) {
+      if (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))) return Number(v);
+    }
+    return undefined;
+  };
+  // 四个圈的量程各自独立。旧版 messageMin/messageCap、totalMin/totalCap 仍作迁移来源：
+  // 新字段缺失时，先读来源对象的旧字段，再读基线的旧字段，最后用默认值。
+  const range = (minKey, capKey, legacyMinKey, legacyCapKey, hi, defMin, defCap) => {
+    const cap = clampNumber(firstNumber(src[capKey], src[legacyCapKey], b[capKey], b[legacyCapKey], defCap), 1, hi, defCap);
+    const min = clampNumber(firstNumber(src[minKey], src[legacyMinKey], b[minKey], b[legacyMinKey], defMin), 0.5, cap, Math.min(defMin, cap));
+    return { min, cap };
+  };
+  const messageInner = range('messageInnerMin', 'messageInnerCap', 'messageMin', 'messageCap', 10, 1, 10);
+  const messageOuter = range('messageOuterMin', 'messageOuterCap', 'messageMin', 'messageCap', 10, 1, 10);
+  const totalInner = range('totalInnerMin', 'totalInnerCap', 'totalMin', 'totalCap', 100, 1, 100);
+  const totalOuter = range('totalOuterMin', 'totalOuterCap', 'totalMin', 'totalCap', 100, 1, 100);
   const legacyLabel = LABEL_MODES.has(src.labelMode) ? src.labelMode : undefined;
   const legacyAmount = AMOUNT_MODES.has(src.amountMode) ? src.amountMode : undefined;
   const label = (key) => LABEL_MODES.has(src[key]) ? src[key] : (legacyLabel || b[key]);
   const amount = (key) => AMOUNT_MODES.has(src[key]) ? src[key] : (legacyAmount || b[key]);
   return {
-    messageMin, messageCap,
+    messageInnerMin: messageInner.min, messageInnerCap: messageInner.cap,
+    messageOuterMin: messageOuter.min, messageOuterCap: messageOuter.cap,
     messageLabelMode: label('messageLabelMode'), messageAmountMode: amount('messageAmountMode'),
-    totalMin, totalCap,
+    totalInnerMin: totalInner.min, totalInnerCap: totalInner.cap,
+    totalOuterMin: totalOuter.min, totalOuterCap: totalOuter.cap,
     totalLabelMode: label('totalLabelMode'), totalAmountMode: amount('totalAmountMode'),
     period: src.period === 'month' ? 'month' : src.period === 'week' ? 'week' : src.period === 'day' ? 'day' : b.period,
     currency: src.currency === 'USD' ? 'USD' : src.currency === 'CNY' ? 'CNY' : (b.currency || 'CNY'),
@@ -147,7 +169,7 @@ function fxParse(json, kind) {
 }
 
 function fetchJson(url) {
-  return fetch(url, { headers: { 'User-Agent': 'dsh-usage-cost/1.0' } }).then((r) => {
+  return fetch(url, { headers: { 'User-Agent': 'dsh-usage-cost/1.0' }, signal: AbortSignal.timeout(8000) }).then((r) => {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
   });
@@ -262,6 +284,7 @@ export function apply(ctx) {
     if (!key) return null;
     const resp = await fetch('https://api.deepseek.com/user/balance', {
       headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(10_000),
     });
     const text = await resp.text();
     if (!resp.ok) throw new Error(`余额接口失败（HTTP ${resp.status}）：${text.slice(0, 200)}`);
@@ -311,8 +334,18 @@ export function apply(ctx) {
 
   const isLocalHost = (req) => {
     try {
-      const host = String(req.headers.host || '').split(':')[0].replace(/^\[|\]$/g, '');
-      return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+      let host = '';
+      try { host = new URL('http://' + String(req.headers.host || '')).hostname; }
+      catch { host = String(req.headers.host || '').split(':')[0]; }
+      host = host.replace(/^\[|\]$/g, '');
+      if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '0.0.0.0') return true;
+      const local = new Set();
+      for (const list of Object.values(os.networkInterfaces())) {
+        for (const row of list || []) {
+          if (row && row.address && (row.family === 'IPv4' || row.family === 4)) local.add(row.address);
+        }
+      }
+      return local.has(host);
     } catch { return false; }
   };
 

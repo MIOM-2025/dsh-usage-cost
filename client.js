@@ -138,10 +138,13 @@ window.__ModuleLoader__.load({
         return Promise.resolve(overviewState.data);
       }
       if (overviewState.promise) return overviewState.promise;
-      const promise = fetch('/dsh-usage-cost/overview', { cache: 'no-store' })
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 10_000) : null;
+      const promise = fetch('/dsh-usage-cost/overview', controller ? { cache: 'no-store', signal: controller.signal } : { cache: 'no-store' })
         .then((r) => r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status })))
         .catch((err) => ({ ok: false, error: String((err && err.message) || err) }))
         .then((data) => {
+          if (timer) clearTimeout(timer);
           overviewState.data = data;
           overviewState.at = Date.now();
           overviewState.promise = null;
@@ -177,7 +180,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- per-session display preferences ----------
-    const DEFAULT_PREFS = { messageMin: 1, messageCap: 10, messageLabelMode: 'range', messageAmountMode: 'usage', totalMin: 1, totalCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day', currency: 'CNY' };
+    const DEFAULT_PREFS = { messageInnerMin: 1, messageInnerCap: 10, messageOuterMin: 1, messageOuterCap: 10, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 1, totalInnerCap: 100, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day', currency: 'CNY' };
     const prefsStore = { data: new Map(), listeners: new Map(), inflight: new Map() };
 
     function notifyPrefs(sessionId) {
@@ -240,9 +243,12 @@ window.__ModuleLoader__.load({
     function fetchFx(force) {
       if (!force && fxStore.data && Date.now() - fxStore.at < 3600_000) return Promise.resolve(fxStore.data);
       if (fxStore.promise) return fxStore.promise;
-      fxStore.promise = fetch('/dsh-usage-cost/fx', { cache: 'no-store' })
+      const fxController = typeof AbortController === 'function' ? new AbortController() : null;
+      const fxTimer = fxController ? setTimeout(() => fxController.abort(), 15_000) : null;
+      fxStore.promise = fetch('/dsh-usage-cost/fx', fxController ? { cache: 'no-store', signal: fxController.signal } : { cache: 'no-store' })
         .then((r) => r.json().catch(() => ({})))
         .then((d) => {
+          if (fxTimer) clearTimeout(fxTimer);
           const data = d && Number.isFinite(Number(d.usdCny)) && Number(d.usdCny) > 0
             ? { usdCny: Number(d.usdCny), source: String(d.source || ''), updatedAt: d.updatedAt || Date.now(), stale: d.stale === true }
             : { usdCny: 7.2, source: 'fallback', updatedAt: Date.now(), stale: true };
@@ -250,6 +256,7 @@ window.__ModuleLoader__.load({
           return data;
         })
         .catch(() => {
+          if (fxTimer) clearTimeout(fxTimer);
           const data = { usdCny: 7.2, source: 'fallback', updatedAt: Date.now(), stale: true };
           fxStore.data = data; fxStore.at = Date.now(); fxStore.promise = null; notifyFx();
           return data;
@@ -337,6 +344,23 @@ window.__ModuleLoader__.load({
       return rows;
     }
 
+    function rowsEqual(a, b) {
+      if (a === b) return true;
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        const x = a[i], y = b[i];
+        if (x === y) continue;
+        if (!x || !y) return false;
+        if (x.messageId !== y.messageId || x.time !== y.time || x.cost !== y.cost || x.tokens !== y.tokens || x.peak !== y.peak || x.nodeKey !== y.nodeKey) return false;
+      }
+      return true;
+    }
+    function messageDataEqual(a, b) {
+      if (a === b) return true;
+      if (!a || !b) return false;
+      return a.time === b.time && a.turn === b.turn && a.finalNode === b.finalNode && a.usage === b.usage;
+    }
+
     function costBuckets(rows) {
       let peak = 0, off = 0;
       for (const row of rows || []) { if (row.peak) peak += row.cost; else off += row.cost; }
@@ -370,9 +394,50 @@ window.__ModuleLoader__.load({
       red: { main: '#f2545b', track: 'rgba(242,84,91,.18)', text: 'inherit', ring: 'red', glow: 'rgba(242,84,91,.42)' },
       over: { main: '#8f9297', track: 'rgba(143,146,151,.22)', text: '#8f9297', ring: 'over', glow: 'rgba(180,185,195,.18)' },
     };
+    // Light theme: swap only the neutral white ring to black and use a dark
+    // track; orange/red/blue accents keep the exact dark-theme colors.
+    const LIGHT_TONES = {
+      normal: { main: '#111111', track: 'rgba(0,0,0,.22)', text: 'inherit', ring: 'neutral', glow: 'rgba(0,0,0,.16)' },
+      orange: TONES.orange,
+      red: TONES.red,
+      over: TONES.over,
+    };
+
+    function isDarkTheme() {
+      try {
+        return !!(typeof document !== 'undefined' && document.body && document.body.hasAttribute('data-ds-dark-theme'));
+      } catch (err) { return false; }
+    }
+
+    const themeListeners = new Set();
+    let themeDark = isDarkTheme();
+    let themeObserver = null;
+    function notifyTheme() {
+      const next = isDarkTheme();
+      if (next === themeDark) return;
+      themeDark = next;
+      for (const fn of [...themeListeners]) { try { fn(); } catch (err) {} }
+    }
+    function watchTheme() {
+      if (themeObserver || typeof document === 'undefined' || !document.body || typeof MutationObserver === 'undefined') return;
+      themeObserver = new MutationObserver(notifyTheme);
+      themeObserver.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] });
+    }
+    function useDarkTheme() {
+      const [dark, setDark] = useState(isDarkTheme);
+      useEffect(() => {
+        watchTheme();
+        const sync = () => { const next = isDarkTheme(); themeDark = next; setDark(next); };
+        const onChange = () => setDark(themeDark);
+        themeListeners.add(onChange);
+        sync();
+        return () => { themeListeners.delete(onChange); };
+      }, []);
+      return dark;
+    }
 
     function stateFrom(overview) {
-      const ready = !!(overview && overview.ok !== false);
+      const ready = !!overview;
       const balObj = ready && overview && overview.balance ? overview.balance : null;
       const balanceKnown = !!(balObj && balObj.ok === true && Number.isFinite(Number(balObj.total)));
       const balance = balanceKnown ? Number(balObj.total) : null;
@@ -402,16 +467,18 @@ window.__ModuleLoader__.load({
       return w;
     }
 
-    function CoinIcon({ outerFrac, innerFrac, outerToneName, innerLabel, outerLabel, currency }) {
+    function CoinIcon({ outerFrac, innerFrac, outerToneName, innerLabel, outerLabel, currency, dark = true }) {
       const maxW = Math.max(labelUnits(innerLabel), labelUnits(outerLabel));
       const xMin = 3.5 - maxW - 0.6;
       const xMax = 19.5 + maxW + 0.6;
       const vbW = xMax - xMin;
       const pxW = (vbW * 20 / 24).toFixed(2);
-      const tone = TONES[outerToneName] || TONES.normal;
+      const palette = dark ? TONES : LIGHT_TONES;
+      const tone = palette[outerToneName] || palette.normal;
       const innerColor = innerFrac > 0.75 ? '#f2545b' : '#8fc7ff';
       const innerTrack = innerFrac > 0.75 ? 'rgba(242,84,91,.20)' : 'rgba(143,199,255,.18)';
       const innerGlow = innerFrac > 0.75 ? 'rgba(242,84,91,.42)' : 'rgba(120,190,255,.42)';
+      const labelStroke = dark ? '#000' : '#fff';
       const oDash = clamp01(outerFrac) * C_OUTER;
       const iDash = clamp01(innerFrac) * C_INNER;
       const labelStyle = { fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif' };
@@ -427,8 +494,8 @@ window.__ModuleLoader__.load({
               : h('path', { d: 'M7.4 6.1 L10 10.5 M12.6 6.1 L10 10.5 M10 10.5 V15 M7.4 10.5 H12.6 M7.4 12.8 H12.6', fill: 'none', stroke: tone.main, strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 2px ' + tone.glow + ')' } })),
           h('polyline', { points: '3.25,5.7 4.8,5.7 6.87,6.87', fill: 'none', stroke: innerColor, strokeWidth: 0.7, strokeLinecap: 'round', strokeLinejoin: 'round' }),
           h('polyline', { points: '23.6,16.0 23.6,13.4 21.95,12.0', fill: 'none', stroke: tone.main, strokeWidth: 0.8, strokeLinecap: 'round', strokeLinejoin: 'round' }),
-          h('text', { x: 19.5, y: 21.8, fontSize: 8, fontWeight: 400, textAnchor: 'start', fill: tone.main, stroke: '#000', strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, outerLabel),
-          h('text', { x: 3.5, y: 7.5, fontSize: 8, fontWeight: 400, textAnchor: 'end', fill: innerColor, stroke: '#000', strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, innerLabel),
+          h('text', { x: 19.5, y: 21.8, fontSize: 8, fontWeight: 400, textAnchor: 'start', fill: tone.main, stroke: labelStroke, strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, outerLabel),
+          h('text', { x: 3.5, y: 7.5, fontSize: 8, fontWeight: 400, textAnchor: 'end', fill: innerColor, stroke: labelStroke, strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, innerLabel),
         ));
     }
 
@@ -456,6 +523,7 @@ window.__ModuleLoader__.load({
 
     const CSS = `
       .uc-overlay{position:fixed;inset:0;z-index:4000;background:rgba(0,0,0,.58);display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto}
+      .uc-overlay-topright{align-items:flex-start;justify-content:flex-end;padding:calc(env(safe-area-inset-top,0px) + 12px) calc(env(safe-area-inset-right,0px) + 12px) 12px 12px}
       .uc-sheet{width:min(430px,94vw);max-height:92vh;overflow:auto;box-sizing:border-box;background:#1a1b1e;border:1px solid #2c2d32;border-radius:18px;padding:16px 16px 18px;color:#e7e8ea;font-size:13px;line-height:1.55;box-shadow:0 24px 70px rgba(0,0,0,.55);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
       .uc-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
       .uc-title{font-size:15px;font-weight:650}
@@ -554,7 +622,7 @@ window.__ModuleLoader__.load({
       const periodTotal = data && data.periodTotals && Number.isFinite(Number(data.periodTotals[period])) ? Number(data.periodTotals[period]) : (period === 'day' && data && Number.isFinite(Number(data.todayTotal)) ? Number(data.todayTotal) : null);
       const periodText = periodTotal === null ? '—' : fmtCost(periodTotal, currency, fxRate);
       const allText = data && Number.isFinite(Number(data.allTotal)) ? fmtCost(Number(data.allTotal), currency, fxRate) : '—';
-      const ringRange = autoRange(periodTotal || 0, prefs.totalCap, prefs.totalMin);
+      const ringRange = autoRange(periodTotal || 0, prefs.totalInnerCap, prefs.totalInnerMin);
       const ringFrac = periodTotal ? Math.max(0, periodTotal / ringRange) : 0;
       const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, marginBottom: 10, background: 'rgba(128,128,128,.10)' } },
         [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setPeriod(id), style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: 'pointer', color: 'inherit', background: period === id ? 'rgba(128,128,128,.28)' : 'transparent' } }, label)));
@@ -684,11 +752,13 @@ window.__ModuleLoader__.load({
       const effectivePeriodRows = isTotal ? allViewRows.filter((row) => inPeriod(row.time, viewPeriod)) : periodRows;
       const effectiveSessionTotal = isTotal ? allViewRows.reduce((sum, row) => sum + row.cost, 0) : sessionTotal;
       const viewCost = isTotal ? effectivePeriodRows.reduce((sum, row) => sum + row.cost, 0) : cost;
-      const cap = isTotal ? prefs.totalCap : prefs.messageCap;
-      const minRange = isTotal ? prefs.totalMin : prefs.messageMin;
-      const innerRange = autoRange(viewCost, cap, minRange);
-      const sessionRange = autoRange(effectiveSessionTotal, prefs.totalCap, prefs.totalMin);
-      const balanceRange = autoRange(balance, prefs.totalCap, prefs.totalMin);
+      const innerCap = isTotal ? prefs.totalInnerCap : prefs.messageInnerCap;
+      const innerMin = isTotal ? prefs.totalInnerMin : prefs.messageInnerMin;
+      const outerCap = isTotal ? prefs.totalOuterCap : prefs.messageOuterCap;
+      const outerMin = isTotal ? prefs.totalOuterMin : prefs.messageOuterMin;
+      const innerRange = autoRange(viewCost, innerCap, innerMin);
+      const sessionRange = autoRange(effectiveSessionTotal, innerCap, innerMin);
+      const balanceRange = autoRange(balance, outerCap, outerMin);
       const innerRed = viewCost / innerRange > 0.75;
       const sessionRed = effectiveSessionTotal / sessionRange > 0.75;
       const buckets = costBuckets(effectivePeriodRows);
@@ -773,72 +843,80 @@ window.__ModuleLoader__.load({
       const isTotal = kind === 'total';
       const base = prefs || DEFAULT_PREFS;
       const [currencyState, setCurrencyState] = useState(currency === 'USD' ? 'USD' : 'CNY');
-      const baseMin = isTotal ? base.totalMin : base.messageMin;
-      const baseCap = isTotal ? base.totalCap : base.messageCap;
+      const baseInnerMin = isTotal ? base.totalInnerMin : base.messageInnerMin;
+      const baseInnerCap = isTotal ? base.totalInnerCap : base.messageInnerCap;
+      const baseOuterMin = isTotal ? base.totalOuterMin : base.messageOuterMin;
+      const baseOuterCap = isTotal ? base.totalOuterCap : base.messageOuterCap;
       const baseLabel = isTotal ? base.totalLabelMode : base.messageLabelMode;
       const baseAmount = isTotal ? base.totalAmountMode : base.messageAmountMode;
-      const [minVal, setMinVal] = useState(String(baseMin));
-      const [cap, setCap] = useState(String(baseCap));
+      const [innerMinVal, setInnerMinVal] = useState(String(baseInnerMin));
+      const [innerCapVal, setInnerCapVal] = useState(String(baseInnerCap));
+      const [outerMinVal, setOuterMinVal] = useState(String(baseOuterMin));
+      const [outerCapVal, setOuterCapVal] = useState(String(baseOuterCap));
       const [labelMode, setLabelMode] = useState(baseLabel);
       const [amountMode, setAmountMode] = useState(baseAmount);
       const [period, setPeriod] = useState(base.period);
       const [busy, setBusy] = useState(false);
       const [note, setNote] = useState('');
       useEffect(() => {
-        setMinVal(String(baseMin));
-        setCap(String(baseCap));
+        setInnerMinVal(String(baseInnerMin));
+        setInnerCapVal(String(baseInnerCap));
+        setOuterMinVal(String(baseOuterMin));
+        setOuterCapVal(String(baseOuterCap));
         setLabelMode(baseLabel);
         setAmountMode(baseAmount);
         setPeriod(base.period);
-      }, [isTotal, baseMin, baseCap, baseLabel, baseAmount, base.period]);
+      }, [isTotal, baseInnerMin, baseInnerCap, baseOuterMin, baseOuterCap, baseLabel, baseAmount, base.period]);
+      function parseRange(minText, capText, label) {
+        const hi = isTotal ? 100 : 10;
+        const minValue = Number(minText), capValue = Number(capText);
+        if (!Number.isFinite(minValue) || minValue < 0.5 || minValue > hi) return { error: label + '最小值需要 0.5–' + hi + ' 元' };
+        if (!Number.isFinite(capValue) || capValue < 1 || capValue > hi) return { error: label + '最大值需要 1–' + hi + ' 元' };
+        if (minValue > capValue) return { error: label + '最小值不能大于最大值' };
+        return { min: minValue, cap: capValue };
+      }
+      function buildSettings(currencyValue) {
+        const inner = parseRange(innerMinVal, innerCapVal, '内圈');
+        if (inner.error) return inner;
+        const outer = parseRange(outerMinVal, outerCapVal, '外圈');
+        if (outer.error) return outer;
+        const settings = { ...base, currency: currencyValue };
+        if (isTotal) {
+          settings.totalInnerMin = inner.min; settings.totalInnerCap = inner.cap;
+          settings.totalOuterMin = outer.min; settings.totalOuterCap = outer.cap;
+          settings.totalLabelMode = labelMode; settings.totalAmountMode = amountMode;
+          settings.period = period;
+        } else {
+          settings.messageInnerMin = inner.min; settings.messageInnerCap = inner.cap;
+          settings.messageOuterMin = outer.min; settings.messageOuterCap = outer.cap;
+          settings.messageLabelMode = labelMode; settings.messageAmountMode = amountMode;
+        }
+        return { settings };
+      }
       async function save(scope) {
-        const minValue = Number(minVal), capValue = Number(cap);
-        const lo = isTotal ? 1 : 1, hi = isTotal ? 100 : 10;
-        if (!Number.isFinite(minValue) || minValue < 0.5 || minValue > hi) { setNote('最小值需要 0.5–' + hi + ' 元'); return; }
-        if (!Number.isFinite(capValue) || capValue < lo || capValue > hi) { setNote('最大值需要 ' + lo + '–' + hi + ' 元'); return; }
-        if (minValue > capValue) { setNote('最小值不能大于最大值'); return; }
+        const parsed = buildSettings(currencyState);
+        if (parsed.error) { setNote(parsed.error); return; }
         setBusy(true); setNote('');
         try {
-          const settings = { ...base, currency: currencyState };
-          if (isTotal) {
-            settings.totalMin = minValue; settings.totalCap = capValue;
-            settings.totalLabelMode = labelMode; settings.totalAmountMode = amountMode;
-            settings.period = period;
-          } else {
-            settings.messageMin = minValue; settings.messageCap = capValue;
-            settings.messageLabelMode = labelMode; settings.messageAmountMode = amountMode;
-          }
           const effectiveScope = (!sessionId) ? 'global' : scope;
-          await savePrefs(sessionId, settings, effectiveScope, kind);
+          await savePrefs(sessionId, parsed.settings, effectiveScope, kind);
           setNote('已保存'); onClose();
         } catch (err) { setNote('保存失败：' + String((err && err.message) || err)); }
         finally { setBusy(false); }
       }
       async function applyCurrency(next) {
         if (currencyState === next) return;
-        const minValue = Number(minVal), capValue = Number(cap);
-        const lo = 1, hi = isTotal ? 100 : 10;
-        if (!Number.isFinite(minValue) || minValue < 0.5 || minValue > hi) { setNote('最小值需要 0.5–' + hi + ' 元'); return; }
-        if (!Number.isFinite(capValue) || capValue < lo || capValue > hi) { setNote('最大值需要 ' + lo + '–' + hi + ' 元'); return; }
-        if (minValue > capValue) { setNote('最小值不能大于最大值'); return; }
+        const parsed = buildSettings(next);
+        if (parsed.error) { setNote(parsed.error); return; }
         setBusy(true); setNote('');
         try {
-          const settings = { ...base, currency: next };
-          if (isTotal) {
-            settings.totalMin = minValue; settings.totalCap = capValue;
-            settings.totalLabelMode = labelMode; settings.totalAmountMode = amountMode;
-            settings.period = period;
-          } else {
-            settings.messageMin = minValue; settings.messageCap = capValue;
-            settings.messageLabelMode = labelMode; settings.messageAmountMode = amountMode;
-          }
-          await savePrefs(sessionId, settings, sessionId ? 'session' : 'global', kind);
+          await savePrefs(sessionId, parsed.settings, sessionId ? 'session' : 'global', kind);
           setCurrencyState(next); setNote('币种已切换');
         } catch (err) { setNote('切换失败：' + String((err && err.message) || err)); }
         finally { setBusy(false); }
       }
       const selStyle = { height: 30, borderRadius: 8, border: '1px solid #2a2b30', background: '#202125', color: '#e7e8ea', font: 'inherit', fontSize: 12.5, padding: '0 8px' };
-      return h('div', { className: 'uc-overlay', onClick: onClose },
+      return h('div', { className: 'uc-overlay uc-overlay-topright', onClick: onClose },
         h('style', null, CSS),
         h('div', { className: 'uc-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': isTotal ? '总用量图标设置' : '消息图标设置', onClick: (e) => e.stopPropagation() },
           h('div', { className: 'uc-head' },
@@ -850,15 +928,25 @@ window.__ModuleLoader__.load({
             ? '内圈：本会话累计 ' + fmtCost(values.totalUsage, currencyState, fxRate) + '（固定不可设）；外圈：总余额 ' + fmtCost(values.outerValue, currencyState, fxRate)
             : '内圈：本条消息 ' + fmtCost(values.messageCost, currencyState, fxRate) + '（固定不可设）；外圈：总余额 ' + fmtCost(values.outerValue, currencyState, fxRate)),
           h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '内圈'),
             h('span', { className: 'uc-lbl' }, '最小值'),
-            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.5, max: isTotal ? 100 : 10, step: 0.5, value: minVal, onChange: (e) => setMinVal(e.target.value) }),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.5, max: isTotal ? 100 : 10, step: 0.5, value: innerMinVal, onChange: (e) => setInnerMinVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '最大值'),
-            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, max: isTotal ? 100 : 10, step: 1, value: cap, onChange: (e) => setCap(e.target.value) }),
-            h('span', { className: 'uc-lbl' }, '元'),
-            isTotal ? h('div', { className: 'uc-seg' },
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, max: isTotal ? 100 : 10, step: 1, value: innerCapVal, onChange: (e) => setInnerCapVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '元')),
+          h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '外圈'),
+            h('span', { className: 'uc-lbl' }, '最小值'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.5, max: isTotal ? 100 : 10, step: 0.5, value: outerMinVal, onChange: (e) => setOuterMinVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '最大值'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, max: isTotal ? 100 : 10, step: 1, value: outerCapVal, onChange: (e) => setOuterCapVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '元')),
+          isTotal ? h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '周期'),
+            h('div', { className: 'uc-seg' },
               h('button', { type: 'button', className: period === 'day' ? 'active' : '', onClick: () => setPeriod('day') }, '一日'),
               h('button', { type: 'button', className: period === 'week' ? 'active' : '', onClick: () => setPeriod('week') }, '一周'),
-              h('button', { type: 'button', className: period === 'month' ? 'active' : '', onClick: () => setPeriod('month') }, '一月')) : null),
+              h('button', { type: 'button', className: period === 'month' ? 'active' : '', onClick: () => setPeriod('month') }, '一月'))) : null,
           h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '量程标签'),
             h('select', { style: selStyle, value: labelMode, onChange: (e) => setLabelMode(e.target.value) },
@@ -883,7 +971,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'uc-drow' }, h('span', null, ''), h('span', null, '峰时 ' + fmtUnitPrice(PRICES.flash.hit[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.miss[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.out[1], 'USD', fxRate))),
             h('div', { className: 'uc-drow' }, h('span', null, 'Pro'), h('span', null, '闲时 ' + fmtUnitPrice(PRICES.pro.hit[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.miss[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.out[0], 'USD', fxRate))),
             h('div', { className: 'uc-drow' }, h('span', null, ''), h('span', null, '峰时 ' + fmtUnitPrice(PRICES.pro.hit[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.miss[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.out[1], 'USD', fxRate)))),
-          h('div', { className: 'uc-hint' }, note || '最小值/最大值、周期和显示模式保存后生效；消息图标和总用量图标的设置互不影响。量程输入按人民币；显示金额按所选币种换算。第三模式「数字 / 量程」会自动隐藏右侧金额。'),
+          h('div', { className: 'uc-hint' }, note || '四个量程（消息内圈/外圈、总用量内圈/外圈）各自独立；周期和显示模式保存后生效。量程输入按人民币；显示金额按所选币种换算。第三模式「数字 / 量程」会自动隐藏右侧金额。'),
           h('div', { className: 'uc-settings-actions' },
             h('button', { type: 'button', className: 'uc-save', onClick: onClose }, '取消'),
             h('button', { type: 'button', className: 'uc-save', disabled: busy, onClick: () => save('session') }, busy ? '保存中…' : '保存到本会话'),
@@ -920,6 +1008,7 @@ window.__ModuleLoader__.load({
     function MoneyButton({ kind, detail, useChat, sessionId, currentModel, messageId, messageTime }) {
       const [open, setOpen] = useState(false);
       const [settingsOpen, setSettingsOpen] = useState(false);
+      const dark = useDarkTheme();
       const overview = useOverview();
       const prefsResp = usePrefs(sessionId);
       const prefs = (prefsResp && prefsResp.effective) || DEFAULT_PREFS;
@@ -930,10 +1019,13 @@ window.__ModuleLoader__.load({
       const totalMode = kind === 'total';
       const labelMode = totalMode ? prefs.totalLabelMode : prefs.messageLabelMode;
       const amountMode = totalMode ? prefs.totalAmountMode : prefs.messageAmountMode;
-      const minRange = totalMode ? prefs.totalMin : prefs.messageMin;
+      const innerMin = totalMode ? prefs.totalInnerMin : prefs.messageInnerMin;
+      const innerCap = totalMode ? prefs.totalInnerCap : prefs.messageInnerCap;
+      const outerMin = totalMode ? prefs.totalOuterMin : prefs.messageOuterMin;
+      const outerCap = totalMode ? prefs.totalOuterCap : prefs.messageOuterCap;
       const chatHook = typeof useChat === 'function' ? useChat : function () { return 0; };
       const totalUsage = chatHook((snapshot) => sessionSpendInPeriod(snapshot, prefs.period, currentModel));
-      const usageRows = chatHook((snapshot) => sessionRows(snapshot, currentModel));
+      const usageRows = chatHook((snapshot) => sessionRows(snapshot, currentModel), rowsEqual);
       const messageCost = detail ? detail.cost : 0;
       const [messageSnapshot, setMessageSnapshot] = useState(null);
 
@@ -972,10 +1064,9 @@ window.__ModuleLoader__.load({
       const showBalance = useSnapshot
         ? (Number.isFinite(Number(messageSnapshot.balance)) ? Number(messageSnapshot.balance) : null)
         : (st.balanceKnown ? st.balance : null);
-      const cap = totalMode ? prefs.totalCap : prefs.messageCap;
-      const innerRange = autoRange(showUsage, cap, minRange);
+      const innerRange = autoRange(showUsage, innerCap, innerMin);
       const outerValue = showBalance === null ? 0 : Math.max(0, showBalance);
-      const outerRange = autoRange(outerValue, cap, minRange);
+      const outerRange = autoRange(outerValue, outerCap, outerMin);
       const innerFrac = clamp01(showUsage / innerRange);
       const outerFrac = clamp01(outerValue / outerRange);
       const outerToneName = outerValue > outerRange + 1e-9 ? 'over' : 'normal';
@@ -995,7 +1086,7 @@ window.__ModuleLoader__.load({
       }
 
       const cost = totalMode ? showTotalUsage : showUsage;
-      const tone = TONES[outerToneName] || TONES.normal;
+      const tone = (dark ? TONES : LIGHT_TONES)[outerToneName] || TONES.normal;
       const over = outerToneName === 'over';
       const title = '外圈 ' + (over ? '余额不足' : '量程 ' + outerLabel) + ' · 内圈 ' + innerLabel + ' · ' + fmtCost(cost, currency, fxRate) + '，点击设置';
 
@@ -1010,7 +1101,7 @@ window.__ModuleLoader__.load({
           fontVariantNumeric: 'tabular-nums', flex: 'none', order: kind === 'message' ? 999 : undefined,
         },
       }, h(CoinIcon, {
-        outerFrac, innerFrac, outerToneName, innerLabel, outerLabel, currency,
+        outerFrac, innerFrac, outerToneName, innerLabel, outerLabel, currency, dark,
       }),
       rightText ? h('span', { style: { fontWeight: 400, lineHeight: 1 } }, rightText) : null);
 
@@ -1051,7 +1142,7 @@ window.__ModuleLoader__.load({
           }
         } catch (err) {}
         return undefined;
-      });
+      }, messageDataEqual);
       const model = useChat((snapshot) => {
         try {
           if (!data || data.turn === undefined) return undefined;
