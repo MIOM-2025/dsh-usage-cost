@@ -402,7 +402,7 @@ window.__ModuleLoader__.load({
       return w;
     }
 
-    function CoinIcon({ outerFrac, innerFrac, outerToneName, innerLabel, outerLabel }) {
+    function CoinIcon({ outerFrac, innerFrac, outerToneName, innerLabel, outerLabel, currency }) {
       const maxW = Math.max(labelUnits(innerLabel), labelUnits(outerLabel));
       const xMin = 3.5 - maxW - 0.6;
       const xMax = 19.5 + maxW + 0.6;
@@ -422,7 +422,9 @@ window.__ModuleLoader__.load({
           h('circle', { cx: 12, cy: 12, r: 6.6, fill: 'none', stroke: innerTrack, strokeWidth: 1.1 }),
           iDash > 0.0001 ? h('circle', { cx: 12, cy: 12, r: 6.6, fill: 'none', stroke: innerColor, strokeWidth: 1.3, strokeLinecap: 'round', strokeDasharray: iDash + ' ' + Math.max(0, C_INNER - iDash), transform: 'rotate(-90 12 12)', style: { filter: 'drop-shadow(0 0 2.4px ' + innerGlow + ')' } }) : null,
           h('g', { transform: 'translate(12 12) scale(0.7) translate(-10 -10)' },
-            h('path', { d: 'M7.4 6.1 L10 10.5 M12.6 6.1 L10 10.5 M10 10.5 V15 M7.4 10.5 H12.6 M7.4 12.8 H12.6', fill: 'none', stroke: tone.main, strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 2px ' + tone.glow + ')' } })),
+            String(currency || 'CNY').toUpperCase() === 'USD'
+              ? h('text', { x: 10, y: 14.6, fontSize: 12, fontWeight: 700, textAnchor: 'middle', fill: tone.main, stroke: 'none', style: Object.assign({}, labelStyle, { filter: 'drop-shadow(0 0 2px ' + tone.glow + ')' }) }, '$')
+              : h('path', { d: 'M7.4 6.1 L10 10.5 M12.6 6.1 L10 10.5 M10 10.5 V15 M7.4 10.5 H12.6 M7.4 12.8 H12.6', fill: 'none', stroke: tone.main, strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 2px ' + tone.glow + ')' } })),
           h('polyline', { points: '3.25,5.7 4.8,5.7 6.87,6.87', fill: 'none', stroke: innerColor, strokeWidth: 0.7, strokeLinecap: 'round', strokeLinejoin: 'round' }),
           h('polyline', { points: '23.6,16.0 23.6,13.4 21.95,12.0', fill: 'none', stroke: tone.main, strokeWidth: 0.8, strokeLinecap: 'round', strokeLinejoin: 'round' }),
           h('text', { x: 19.5, y: 21.8, fontSize: 8, fontWeight: 400, textAnchor: 'start', fill: tone.main, stroke: '#000', strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, outerLabel),
@@ -1008,7 +1010,7 @@ window.__ModuleLoader__.load({
           fontVariantNumeric: 'tabular-nums', flex: 'none', order: kind === 'message' ? 999 : undefined,
         },
       }, h(CoinIcon, {
-        outerFrac, innerFrac, outerToneName, innerLabel, outerLabel,
+        outerFrac, innerFrac, outerToneName, innerLabel, outerLabel, currency,
       }),
       rightText ? h('span', { style: { fontWeight: 400, lineHeight: 1 } }, rightText) : null);
 
