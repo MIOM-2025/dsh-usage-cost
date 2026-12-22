@@ -42,7 +42,7 @@ const PREFS_PATH = path.join(DSH_HOME, 'dsh-usage-cost-prefs.json');
 const WHALE_LEDGER = path.join(DSH_HOME, '.dshw-usage.json');
 const DEFAULT_PREFS = {
   messageMin: 1, messageCap: 10, messageLabelMode: 'range', messageAmountMode: 'usage',
-  totalMin: 1, totalCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day',
+  totalMin: 1, totalCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day', currency: 'CNY',
 };
 const KIND_FIELDS = {
   message: ['messageMin', 'messageCap', 'messageLabelMode', 'messageAmountMode'],
@@ -76,6 +76,7 @@ function normalizePrefs(raw, base) {
     totalMin, totalCap,
     totalLabelMode: label('totalLabelMode'), totalAmountMode: amount('totalAmountMode'),
     period: src.period === 'month' ? 'month' : src.period === 'week' ? 'week' : src.period === 'day' ? 'day' : b.period,
+    currency: src.currency === 'USD' ? 'USD' : src.currency === 'CNY' ? 'CNY' : (b.currency || 'CNY'),
   };
 }
 
@@ -116,6 +117,7 @@ function savePrefsFile(file) {
 function prefsFor(file, sessionId) {
   let session = file.sessions[sessionId] ? { ...file.sessions[sessionId] } : null;
   const effective = normalizePrefs(session || file.global, file.global);
+  effective.currency = file.global.currency === 'USD' ? 'USD' : 'CNY';
   return { session, effective };
 }
 
@@ -389,6 +391,9 @@ export function apply(ctx) {
         const file = loadPrefsFile();
         if (sessionId && !file.knownSessions.includes(sessionId)) file.knownSessions.push(sessionId);
         const kind = body.kind === 'message' || body.kind === 'total' ? body.kind : '';
+        if (body.settings && (body.settings.currency === 'USD' || body.settings.currency === 'CNY')) {
+          file.global.currency = body.settings.currency;
+        }
         const applyKind = (base, merged) => {
           if (!kind) return merged;
           const next = { ...base };

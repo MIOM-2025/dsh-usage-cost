@@ -73,22 +73,37 @@ window.__ModuleLoader__.load({
       try { return new Intl.NumberFormat('en-US').format(n); } catch { return String(n); }
     }
 
-    function fmtCost(v) {
-      if (!(v > 0)) return '¥0';
-      if (v >= 1) return '¥' + v.toFixed(2);
-      if (v >= 0.01) return '¥' + v.toFixed(4);
-      return '¥' + v.toFixed(6);
+    function fxNum(rate) { const n = Number(rate); return Number.isFinite(n) && n > 0 ? n : 7.2; }
+    function toDisplayMoney(cny, currency, rate, sourceCurrency) {
+      const n = Number(cny);
+      if (!Number.isFinite(n)) return NaN;
+      const from = String(sourceCurrency || 'CNY').toUpperCase() === 'USD' ? 'USD' : 'CNY';
+      const to = String(currency || 'CNY').toUpperCase() === 'USD' ? 'USD' : 'CNY';
+      if (from === to) return n;
+      const r = fxNum(rate);
+      return from === 'CNY' ? n / r : n * r;
     }
-
-    function fmtMoney(v) {
-      const n = Number(v);
-      return '¥' + (Number.isFinite(n) ? n.toFixed(2) : '—');
-    }
-
-    function fmtBalance(v, currency) {
+    function fmtCost(v, currency, rate, sourceCurrency) {
+      const n = toDisplayMoney(v, currency, rate, sourceCurrency);
       const sym = String(currency || 'CNY').toUpperCase() === 'USD' ? '$' : '¥';
-      const n = Number(v);
+      if (!(n > 0)) return sym + '0';
+      if (n >= 1) return sym + n.toFixed(2);
+      if (n >= 0.01) return sym + n.toFixed(4);
+      return sym + n.toFixed(6);
+    }
+    function fmtMoney(v, currency, rate, sourceCurrency) {
+      const n = toDisplayMoney(v, currency, rate, sourceCurrency);
+      const sym = String(currency || 'CNY').toUpperCase() === 'USD' ? '$' : '¥';
       return sym + (Number.isFinite(n) ? n.toFixed(2) : '—');
+    }
+    function fmtBalance(v, currency, rate, sourceCurrency) {
+      return fmtMoney(v, currency, rate, sourceCurrency);
+    }
+    function fmtUnitPrice(cny, currency, rate) {
+      const n = toDisplayMoney(cny, currency, rate, 'CNY');
+      const sym = String(currency || 'CNY').toUpperCase() === 'USD' ? '$' : '¥';
+      if (!Number.isFinite(n)) return sym + '—';
+      return sym + (n >= 1 ? n.toFixed(2) : n.toFixed(4));
     }
 
     function fmtPct(v) {
@@ -149,7 +164,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- per-session display preferences ----------
-    const DEFAULT_PREFS = { messageMin: 1, messageCap: 10, messageLabelMode: 'range', messageAmountMode: 'usage', totalMin: 1, totalCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day' };
+    const DEFAULT_PREFS = { messageMin: 1, messageCap: 10, messageLabelMode: 'range', messageAmountMode: 'usage', totalMin: 1, totalCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day', currency: 'CNY' };
     const prefsStore = { data: new Map(), listeners: new Map(), inflight: new Map() };
 
     function notifyPrefs(sessionId) {
@@ -205,6 +220,39 @@ window.__ModuleLoader__.load({
       prefsStore.data.set(key, d);
       notifyPrefs(key);
       return d;
+    }
+
+    const fxStore = { data: null, at: 0, promise: null, listeners: new Set() };
+    function notifyFx() { for (const fn of [...fxStore.listeners]) { try { fn(); } catch (err) {} } }
+    function fetchFx(force) {
+      if (!force && fxStore.data && Date.now() - fxStore.at < 3600_000) return Promise.resolve(fxStore.data);
+      if (fxStore.promise) return fxStore.promise;
+      fxStore.promise = fetch('/dsh-usage-cost/fx', { cache: 'no-store' })
+        .then((r) => r.json().catch(() => ({})))
+        .then((d) => {
+          const data = d && Number.isFinite(Number(d.usdCny)) && Number(d.usdCny) > 0
+            ? { usdCny: Number(d.usdCny), source: String(d.source || ''), updatedAt: d.updatedAt || Date.now(), stale: d.stale === true }
+            : { usdCny: 7.2, source: 'fallback', updatedAt: Date.now(), stale: true };
+          fxStore.data = data; fxStore.at = Date.now(); fxStore.promise = null; notifyFx();
+          return data;
+        })
+        .catch(() => {
+          const data = { usdCny: 7.2, source: 'fallback', updatedAt: Date.now(), stale: true };
+          fxStore.data = data; fxStore.at = Date.now(); fxStore.promise = null; notifyFx();
+          return data;
+        });
+      return fxStore.promise;
+    }
+    function useFx() {
+      const [data, setData] = useState(fxStore.data || null);
+      useEffect(() => {
+        let alive = true;
+        const onChange = () => { if (alive) setData(fxStore.data); };
+        fxStore.listeners.add(onChange);
+        fetchFx(false).then(onChange, onChange);
+        return () => { alive = false; fxStore.listeners.delete(onChange); };
+      }, []);
+      return data || { usdCny: 7.2, source: 'fallback', updatedAt: 0, stale: true };
     }
 
     const RANGE_STEPS = [1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100];
@@ -282,18 +330,20 @@ window.__ModuleLoader__.load({
       return { peak, off, total: peak + off };
     }
 
-    function rangeLabelText(mode, value, range) {
-      if (mode === 'range') return '¥' + fmtRange(range);
-      if (mode === 'combo') return fmtCost(value) + ' / ¥' + fmtRange(range);
-      return fmtCost(value);
+    function moneySymbol(currency) { return String(currency || 'CNY').toUpperCase() === 'USD' ? '$' : '¥'; }
+    function rangeLabelText(mode, value, range, currency, rate) {
+      const sym = moneySymbol(currency);
+      if (mode === 'range') return sym + fmtRange(range, currency, rate);
+      if (mode === 'combo') return fmtCost(value, currency, rate) + ' / ' + sym + fmtRange(range, currency, rate);
+      return fmtCost(value, currency, rate);
     }
 
-    function rightAmountText(mode, vals) {
+    function rightAmountText(mode, vals, currency, rate) {
       const one = (kind) => {
-        if (kind === 'usage') return fmtCost(vals.usage);
-        if (kind === 'totalUsage') return fmtCost(vals.totalUsage);
-        if (kind === 'totalBalance') return fmtCost(vals.totalBalance);
-        if (kind === 'balance') return fmtCost(vals.balance);
+        if (kind === 'usage') return fmtCost(vals.usage, currency, rate);
+        if (kind === 'totalUsage') return fmtCost(vals.totalUsage, currency, rate);
+        if (kind === 'totalBalance') return fmtCost(vals.totalBalance, currency, rate);
+        if (kind === 'balance') return fmtCost(vals.balance, currency, rate);
         return '';
       };
       const parts = String(mode || 'usage').split('/').map((x) => x.replace(/^totalBalance$/, 'totalBalance').replace(/^totalUsage$/, 'totalUsage'));
@@ -317,10 +367,13 @@ window.__ModuleLoader__.load({
     }
 
     /** Short range label: 0.25 keeps two decimals, everything else one or none. */
-    function fmtRange(value) {
-      const n = Number(value);
+    function fmtRange(value, currency, rate) {
+      let n = Number(value);
       if (!Number.isFinite(n)) return '0';
+      const usd = String(currency || 'CNY').toUpperCase() === 'USD';
+      if (usd) n = n / fxNum(rate);
       if (Math.abs(n - 0.25) < 1e-9) return '0.25';
+      if (usd) return String(Math.round(n * 100) / 100);
       return String(Math.round(n * 10) / 10);
     }
 
@@ -443,8 +496,11 @@ window.__ModuleLoader__.load({
 
     function UsagePage() {
       const overview = useOverview();
+      const fx = useFx();
       const prefsResp = usePrefs('');
       const prefs = (prefsResp && prefsResp.effective) || DEFAULT_PREFS;
+      const currency = prefs.currency === 'USD' ? 'USD' : 'CNY';
+      const fxRate = fx.usdCny;
       const [data, setData] = useState(null);
       const [error, setError] = useState('');
       const [loading, setLoading] = useState(true);
@@ -479,10 +535,10 @@ window.__ModuleLoader__.load({
       const cardStyle = { border: '1px solid rgba(128,128,128,.25)', borderRadius: 12, padding: '12px 14px', marginBottom: 10 };
       const timeOf = (ms) => timeLabel(ms);
       const sessions = (data && data.sessions) || [];
-      const balance = overview && overview.balance && overview.balance.ok && Number.isFinite(Number(overview.balance.total)) ? fmtMoney(Number(overview.balance.total)) : '—';
+      const balance = overview && overview.balance && overview.balance.ok && Number.isFinite(Number(overview.balance.total)) ? fmtMoney(Number(overview.balance.total), currency, fxRate, overview.balance.currency) : '—';
       const periodTotal = data && data.periodTotals && Number.isFinite(Number(data.periodTotals[period])) ? Number(data.periodTotals[period]) : (period === 'day' && data && Number.isFinite(Number(data.todayTotal)) ? Number(data.todayTotal) : null);
-      const periodText = periodTotal === null ? '—' : fmtCost(periodTotal);
-      const allText = data && Number.isFinite(Number(data.allTotal)) ? fmtCost(Number(data.allTotal)) : '—';
+      const periodText = periodTotal === null ? '—' : fmtCost(periodTotal, currency, fxRate);
+      const allText = data && Number.isFinite(Number(data.allTotal)) ? fmtCost(Number(data.allTotal), currency, fxRate) : '—';
       const ringRange = autoRange(periodTotal || 0, prefs.totalCap, prefs.totalMin);
       const ringFrac = periodTotal ? Math.max(0, periodTotal / ringRange) : 0;
       const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, marginBottom: 10, background: 'rgba(128,128,128,.10)' } },
@@ -503,13 +559,13 @@ window.__ModuleLoader__.load({
       const rows = sessions.map((session) => {
         const open = openId === session.id;
         const detail = details[session.id];
-        const totalText = (session.estimated ? '≈ ' : '') + fmtCost(session.totalCost || 0);
+        const totalText = (session.estimated ? '≈ ' : '') + fmtCost(session.totalCost || 0, currency, fxRate);
         const meta = (session.messageCount ? session.messageCount + ' 条消息' : '用量为估算') + ' · ' + timeOf(session.updatedAt || session.createdAt);
         const messages = detail ? (detail.messages || []).map((m, i) => h('div', { key: (m.id || 'msg') + '-' + i, style: { display: 'grid', gridTemplateColumns: '112px 54px 1fr 76px', gap: 6, alignItems: 'center', fontSize: 11.5, padding: '4px 0', borderBottom: '1px solid rgba(128,128,128,.12)' } },
           h('span', { style: { opacity: 0.6 } }, timeOf(m.time)),
           h('span', { style: { color: m.peak ? '#f5a524' : '#7cc4ff' } }, m.peak ? '峰时' : '闲时'),
           h('span', { style: { opacity: 0.65, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, fmtTokens(m.tokens) + ' tok · ' + (m.model || '')),
-          h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, fmtCost(m.cost)))) : null;
+          h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, fmtCost(m.cost, currency, fxRate)))) : null;
         const body = open ? h('div', { style: { borderTop: '1px solid rgba(128,128,128,.2)', padding: '8px 14px 12px' } },
           detailLoading === session.id ? h('div', { style: { fontSize: 11.5, opacity: 0.6 } }, '正在读取消息用量…') : null,
           detailError && openId === session.id ? h('div', { style: { fontSize: 11.5, color: '#f2545b' } }, '读取失败：' + detailError) : null,
@@ -551,9 +607,11 @@ window.__ModuleLoader__.load({
       if (iso.slice(0, 10) === today.toISOString().slice(0, 10)) return iso.slice(11, 16);
       return iso.slice(0, 10) + ' ' + iso.slice(11, 16);
     }
-    function DetailDialog({ kind, detail, prefs, sessionId, cost, totalUsage, sessionTotal, balance, balanceKnown, period, periodRows, allRows, onClose, onSettings }) {
+    function DetailDialog({ kind, detail, prefs, sessionId, cost, totalUsage, sessionTotal, balance, balanceKnown, period, periodRows, allRows, currency, fxRate, onClose, onSettings }) {
       const [tab, setTab] = useState('detail');
       const [viewPeriod, setViewPeriod] = useState(period);
+      const fc = (v) => fmtCost(v, currency, fxRate);
+      const fm = (v) => fmtMoney(v, currency, fxRate);
       const [fullRows, setFullRows] = useState(null);
       const [fullLoading, setFullLoading] = useState(false);
       const isTotal = kind === 'total';
@@ -630,42 +688,42 @@ window.__ModuleLoader__.load({
       }, text);
       const detailPane = h(React.Fragment, null,
         h('div', { className: 'uc-top' },
-          h(Ring, { frac: balanceKnown ? balance / balanceRange : 0, text: balanceKnown ? fmtMoney(balance) : '—', label: '总余额', tone: 'neutral', size: 'top' })),
+          h(Ring, { frac: balanceKnown ? balance / balanceRange : 0, text: balanceKnown ? fm(balance) : '—', label: '总余额', tone: 'neutral', size: 'top' })),
         h('div', { className: 'uc-pair' },
-          h(Ring, { frac: viewCost / innerRange, text: fmtCost(viewCost), label: isTotal ? '本期限用量' : '本条消息', tone: innerRed ? 'red' : 'usage', size: 'small' }),
-          h(Ring, { frac: effectiveSessionTotal / sessionRange, text: fmtCost(effectiveSessionTotal), label: '本会话累计', tone: sessionRed ? 'red' : 'usage', size: 'big' })),
+          h(Ring, { frac: viewCost / innerRange, text: fc(viewCost), label: isTotal ? '本期限用量' : '本条消息', tone: innerRed ? 'red' : 'usage', size: 'small' }),
+          h(Ring, { frac: effectiveSessionTotal / sessionRange, text: fc(effectiveSessionTotal), label: '本会话累计', tone: sessionRed ? 'red' : 'usage', size: 'big' })),
         h('div', { className: 'uc-card' },
           h('div', { className: 'uc-row' },
             h('div', { className: 'uc-label' }, isTotal ? '本期限用量' : '本条消息', isTotal ? h('span', { className: 'uc-mini' }, periodLabel(viewPeriod)) : null),
-            h('div', { className: 'uc-value' }, fmtCost(viewCost))),
-          h('div', { className: 'uc-drow', style: { marginTop: 6 } }, h('span', null, '本会话累计'), h('span', null, fmtCost(effectiveSessionTotal))),
-          h('div', { className: 'uc-drow' }, h('span', null, '总余额'), h('span', null, balanceKnown ? fmtMoney(balance) : '未知')),
+            h('div', { className: 'uc-value' }, fc(viewCost))),
+          h('div', { className: 'uc-drow', style: { marginTop: 6 } }, h('span', null, '本会话累计'), h('span', null, fc(effectiveSessionTotal))),
+          h('div', { className: 'uc-drow' }, h('span', null, '总余额'), h('span', null, balanceKnown ? fm(balance) : '未知')),
           h('div', { className: 'uc-drow' }, h('span', null, 'Tokens'), h('span', null, fmtTokens(tokenRows)))),
         isTotal
           ? h('div', { className: 'uc-card' },
               h('div', { className: 'uc-row' },
                 h('div', { className: 'uc-label' }, '峰时 / 闲时费用'),
-                h('div', { className: 'uc-value', style: { fontSize: 12 } }, fmtCost(buckets.peak) + ' / ' + fmtCost(buckets.off))),
+                h('div', { className: 'uc-value', style: { fontSize: 12 } }, fc(buckets.peak) + ' / ' + fc(buckets.off))),
               h('div', { className: 'uc-mix' },
                 h('div', { className: 'uc-mix-head' },
-                  h('span', { className: 'uc-mix-peak-l' }, '峰时 ' + fmtCost(buckets.peak) + ' · ' + fmtPct(peakShare)),
-                  h('span', { className: 'uc-mix-off-l' }, '闲时 ' + fmtCost(buckets.off) + ' · ' + fmtPct(offShare))),
+                  h('span', { className: 'uc-mix-peak-l' }, '峰时 ' + fc(buckets.peak) + ' · ' + fmtPct(peakShare)),
+                  h('span', { className: 'uc-mix-off-l' }, '闲时 ' + fc(buckets.off) + ' · ' + fmtPct(offShare))),
                 h('div', { className: 'uc-mix-bar' },
                   h('div', { className: 'uc-mix-peak', style: { width: peakShare + '%' } }),
                   h('div', { className: 'uc-mix-off', style: { width: offShare + '%' } }))),
-              h('div', { className: 'uc-drow', style: { marginTop: 8 } }, h('span', null, '峰时费用'), h('span', null, fmtCost(buckets.peak))),
-              h('div', { className: 'uc-drow' }, h('span', null, '闲时费用'), h('span', null, fmtCost(buckets.off))))
+              h('div', { className: 'uc-drow', style: { marginTop: 8 } }, h('span', null, '峰时费用'), h('span', null, fc(buckets.peak))),
+              h('div', { className: 'uc-drow' }, h('span', null, '闲时费用'), h('span', null, fc(buckets.off))))
           : h('div', { className: 'uc-card' },
               h('div', { className: 'uc-row' }, h('div', { className: 'uc-label' }, '时段'), h('div', { className: 'uc-value', style: { fontSize: 12 } }, detail && detail.peak ? '峰时' : '闲时')),
-              h('div', { className: 'uc-drow', style: { marginTop: 6 } }, h('span', null, '峰时费用'), h('span', null, fmtCost(actualPeak))),
-              h('div', { className: 'uc-drow' }, h('span', null, '闲时费用'), h('span', null, fmtCost(actualOff))),
-              h('div', { className: 'uc-drow' }, h('span', null, '当前实际费用'), h('span', null, fmtCost(viewCost)))),
+              h('div', { className: 'uc-drow', style: { marginTop: 6 } }, h('span', null, '峰时费用'), h('span', null, fc(actualPeak))),
+              h('div', { className: 'uc-drow' }, h('span', null, '闲时费用'), h('span', null, fc(actualOff))),
+              h('div', { className: 'uc-drow' }, h('span', null, '当前实际费用'), h('span', null, fc(viewCost)))),
         detail ? h('div', { className: 'uc-section' }, '本条消息') : null,
         detail ? h('div', { className: 'uc-card' },
           h('div', { className: 'uc-details' },
-            h('div', { className: 'uc-drow' }, h('span', null, '缓存命中'), h('span', null, fmtTokens(detail.hit) + ' tok × ¥' + detail.prices.hit[detail.peak ? 1 : 0] + '/M')),
-            h('div', { className: 'uc-drow' }, h('span', null, '未缓存命中'), h('span', null, fmtTokens(detail.miss) + ' tok × ¥' + detail.prices.miss[detail.peak ? 1 : 0] + '/M')),
-            h('div', { className: 'uc-drow' }, h('span', null, '输出'), h('span', null, fmtTokens(detail.out) + ' tok × ¥' + detail.prices.out[detail.peak ? 1 : 0] + '/M')),
+            h('div', { className: 'uc-drow' }, h('span', null, '缓存命中'), h('span', null, fmtTokens(detail.hit) + ' tok × ' + fmtUnitPrice(detail.prices.hit[detail.peak ? 1 : 0], currency, fxRate) + '/M')),
+            h('div', { className: 'uc-drow' }, h('span', null, '未缓存命中'), h('span', null, fmtTokens(detail.miss) + ' tok × ' + fmtUnitPrice(detail.prices.miss[detail.peak ? 1 : 0], currency, fxRate) + '/M')),
+            h('div', { className: 'uc-drow' }, h('span', null, '输出'), h('span', null, fmtTokens(detail.out) + ' tok × ' + fmtUnitPrice(detail.prices.out[detail.peak ? 1 : 0], currency, fxRate) + '/M')),
             h('div', { className: 'uc-drow' }, h('span', null, '模型'), h('span', null, detail.info && detail.info.model ? detail.info.model : '—')))) : null,
       );
       const historyPane = h('div', null,
@@ -675,7 +733,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { color: '#8d8f95' } }, timeLabel(row.time)),
             h('span', { style: { color: row.peak ? '#f5a524' : '#7cc4ff' } }, row.peak ? '峰时' : '闲时'),
             h('span', { style: { color: '#8d8f95', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.messageId || '消息'),
-            h('span', { style: { textAlign: 'right', color: '#d5d7da', fontVariantNumeric: 'tabular-nums' } }, fmtCost(row.cost))))));
+            h('span', { style: { textAlign: 'right', color: '#d5d7da', fontVariantNumeric: 'tabular-nums' } }, fc(row.cost))))));
       return h('div', { className: 'uc-overlay', onClick: onClose },
         h('style', null, CSS),
         h('div', { className: 'uc-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': isTotal ? '总用量明细' : '消息用量明细', onClick: (e) => e.stopPropagation() },
@@ -696,9 +754,10 @@ window.__ModuleLoader__.load({
           tab === 'history' && isTotal ? historyPane : detailPane));
     }
 
-    function IconSettings({ kind, prefs, sessionId, values, onClose }) {
+    function IconSettings({ kind, prefs, sessionId, values, currency, fxRate, onClose }) {
       const isTotal = kind === 'total';
       const base = prefs || DEFAULT_PREFS;
+      const [currencyState, setCurrencyState] = useState(currency === 'USD' ? 'USD' : 'CNY');
       const baseMin = isTotal ? base.totalMin : base.messageMin;
       const baseCap = isTotal ? base.totalCap : base.messageCap;
       const baseLabel = isTotal ? base.totalLabelMode : base.messageLabelMode;
@@ -725,7 +784,7 @@ window.__ModuleLoader__.load({
         if (minValue > capValue) { setNote('最小值不能大于最大值'); return; }
         setBusy(true); setNote('');
         try {
-          const settings = { ...base };
+          const settings = { ...base, currency: currencyState };
           if (isTotal) {
             settings.totalMin = minValue; settings.totalCap = capValue;
             settings.totalLabelMode = labelMode; settings.totalAmountMode = amountMode;
@@ -750,8 +809,8 @@ window.__ModuleLoader__.load({
               h('div', { className: 'uc-sub' }, isTotal ? '本会话专属设置；内圈固定为本会话累计用量' : '本会话专属设置；内圈固定为本条消息用量')),
             h('button', { type: 'button', className: 'uc-close', onClick: onClose, 'aria-label': '关闭' }, '×')),
           h('div', { className: 'uc-hint' }, isTotal
-            ? '内圈：本会话累计 ' + fmtCost(values.totalUsage) + '（固定不可设）；外圈：总余额 ' + fmtCost(values.outerValue)
-            : '内圈：本条消息 ' + fmtCost(values.messageCost) + '（固定不可设）；外圈：总余额 ' + fmtCost(values.outerValue)),
+            ? '内圈：本会话累计 ' + fmtCost(values.totalUsage, currencyState, fxRate) + '（固定不可设）；外圈：总余额 ' + fmtCost(values.outerValue, currencyState, fxRate)
+            : '内圈：本条消息 ' + fmtCost(values.messageCost, currencyState, fxRate) + '（固定不可设）；外圈：总余额 ' + fmtCost(values.outerValue, currencyState, fxRate)),
           h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '最小值'),
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.5, max: isTotal ? 100 : 10, step: 0.5, value: minVal, onChange: (e) => setMinVal(e.target.value) }),
@@ -774,7 +833,19 @@ window.__ModuleLoader__.load({
               h('option', { value: 'totalBalance' }, '总余额'), h('option', { value: 'balance' }, '余额'),
               h('option', { value: 'usage/totalUsage' }, '用量 / 总用量'), h('option', { value: 'usage/balance' }, '用量 / 余额'),
               h('option', { value: 'totalUsage/balance' }, '总用量 / 余额'))),
-          h('div', { className: 'uc-hint' }, note || '最小值/最大值、周期和显示模式保存后生效；消息图标和总用量图标的设置互不影响。第三模式「数字 / 量程」会自动隐藏右侧金额。'),
+          h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '计费币种（全局）'),
+            h('div', { className: 'uc-seg' },
+              h('button', { type: 'button', className: currencyState === 'CNY' ? 'active' : '', onClick: () => setCurrencyState('CNY') }, '人民币 ¥'),
+              h('button', { type: 'button', className: currencyState === 'USD' ? 'active' : '', onClick: () => setCurrencyState('USD') }, '美元 $')),
+            h('span', { className: 'uc-lbl' }, currencyState === 'USD' ? '金额按 1 USD = ¥' + fxNum(fxRate).toFixed(4) + ' 换算' : '')),
+          h('div', { className: 'uc-card', style: { marginTop: 10 } },
+            h('div', { className: 'uc-label', style: { fontSize: 12, marginBottom: 4 } }, '美元单价（每百万 tokens，1 USD = ¥' + fxNum(fxRate).toFixed(4) + '）'),
+            h('div', { className: 'uc-drow' }, h('span', null, 'Flash'), h('span', null, '闲时 ' + fmtUnitPrice(PRICES.flash.hit[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.miss[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.out[0], 'USD', fxRate))),
+            h('div', { className: 'uc-drow' }, h('span', null, ''), h('span', null, '峰时 ' + fmtUnitPrice(PRICES.flash.hit[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.miss[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.out[1], 'USD', fxRate))),
+            h('div', { className: 'uc-drow' }, h('span', null, 'Pro'), h('span', null, '闲时 ' + fmtUnitPrice(PRICES.pro.hit[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.miss[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.out[0], 'USD', fxRate))),
+            h('div', { className: 'uc-drow' }, h('span', null, ''), h('span', null, '峰时 ' + fmtUnitPrice(PRICES.pro.hit[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.miss[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.out[1], 'USD', fxRate)))),
+          h('div', { className: 'uc-hint' }, note || '最小值/最大值、周期和显示模式保存后生效；消息图标和总用量图标的设置互不影响。量程输入按人民币；显示金额按所选币种换算。第三模式「数字 / 量程」会自动隐藏右侧金额。'),
           h('div', { className: 'uc-settings-actions' },
             h('button', { type: 'button', className: 'uc-save', onClick: onClose }, '取消'),
             h('button', { type: 'button', className: 'uc-save', disabled: busy, onClick: () => save('session') }, busy ? '保存中…' : '保存到本会话'),
@@ -814,6 +885,9 @@ window.__ModuleLoader__.load({
       const overview = useOverview();
       const prefsResp = usePrefs(sessionId);
       const prefs = (prefsResp && prefsResp.effective) || DEFAULT_PREFS;
+      const fx = useFx();
+      const currency = prefs.currency === 'USD' ? 'USD' : 'CNY';
+      const fxRate = fx.usdCny;
       const st = stateFrom(overview);
       const totalMode = kind === 'total';
       const labelMode = totalMode ? prefs.totalLabelMode : prefs.messageLabelMode;
@@ -867,14 +941,14 @@ window.__ModuleLoader__.load({
       const innerFrac = clamp01(showUsage / innerRange);
       const outerFrac = clamp01(outerValue / outerRange);
       const outerToneName = outerValue > outerRange + 1e-9 ? 'over' : 'normal';
-      const innerLabel = rangeLabelText(labelMode, showUsage, innerRange);
-      const outerLabel = rangeLabelText(labelMode, outerValue, outerRange);
+      const innerLabel = rangeLabelText(labelMode, showUsage, innerRange, currency, fxRate);
+      const outerLabel = rangeLabelText(labelMode, outerValue, outerRange, currency, fxRate);
       const rightText = labelMode === 'combo' ? '' : rightAmountText(amountMode, {
         usage: totalMode ? showTotalUsage : showUsage,
         totalUsage: showTotalUsage,
         totalBalance: showBalance === null ? 0 : showBalance,
         balance: outerValue,
-      });
+      }, currency, fxRate);
 
       if (totalMode) {
         if (!st.ready) return null;
@@ -885,7 +959,7 @@ window.__ModuleLoader__.load({
       const cost = totalMode ? showTotalUsage : showUsage;
       const tone = TONES[outerToneName] || TONES.normal;
       const over = outerToneName === 'over';
-      const title = '外圈 ' + (over ? '余额不足' : '量程 ' + outerLabel) + ' · 内圈 ' + innerLabel + ' · ' + fmtCost(cost) + '，点击设置';
+      const title = '外圈 ' + (over ? '余额不足' : '量程 ' + outerLabel) + ' · 内圈 ' + innerLabel + ' · ' + fmtCost(cost, currency, fxRate) + '，点击设置';
 
       const button = h('button', {
         type: 'button', 'data-dsh-usage-cost': kind,
@@ -903,14 +977,14 @@ window.__ModuleLoader__.load({
       rightText ? h('span', { style: { fontWeight: 400, lineHeight: 1 } }, rightText) : null);
 
       const detailDialog = open ? h(DetailDialog, {
-        kind, detail: detail || null, prefs, sessionId, cost,
+        kind, detail: detail || null, prefs, sessionId, cost, currency, fxRate,
         totalUsage, sessionTotal, balance: st.balanceKnown ? st.balance : null, balanceKnown: st.balanceKnown,
         period: prefs.period, periodRows, allRows: usageRows,
         onClose: () => setOpen(false),
         onSettings: () => { setOpen(false); setSettingsOpen(true); },
       }) : null;
       const settingsDialog = settingsOpen ? h(IconSettings, {
-        kind, prefs, sessionId, onClose: () => setSettingsOpen(false),
+        kind, prefs, sessionId, currency, fxRate, onClose: () => setSettingsOpen(false),
         values: { messageCost: messageCost, totalUsage, outerValue },
       }) : null;
       const dialog = detailDialog || settingsDialog;
