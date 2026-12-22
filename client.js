@@ -856,7 +856,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { color: row.peak ? '#f5a524' : '#7cc4ff' } }, row.peak ? '峰时' : '闲时'),
             h('span', { style: { color: '#8d8f95', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.messageId || '消息'),
             h('span', { style: { textAlign: 'right', color: '#d5d7da', fontVariantNumeric: 'tabular-nums' } }, fc(row.cost))))));
-      return h('div', { className: 'uc-overlay', onClick: onClose },
+      return h('div', { className: 'uc-overlay uc-overlay-topright', onClick: onClose },
         h('style', null, CSS),
         h('div', { className: 'uc-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': isTotal ? '总用量明细' : '消息用量明细', onClick: (e) => e.stopPropagation() },
           h('div', { className: 'uc-head' },
