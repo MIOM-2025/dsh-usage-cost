@@ -83,18 +83,31 @@ window.__ModuleLoader__.load({
       const r = fxNum(rate);
       return from === 'CNY' ? n / r : n * r;
     }
+    function moneyDigits(n) {
+      const a = Math.abs(n);
+      if (!Number.isFinite(a)) return 2;
+      if (a === 0) return 2;
+      if (a >= 10) return 1;
+      if (a >= 0.01) return 2;
+      if (a < 0.000001) return 10;
+      if (a < 0.0001) return 8;
+      return 6;
+    }
+    function amountNumberText(n) {
+      let digits = moneyDigits(n);
+      let s = n.toFixed(digits);
+      if (digits > 1 && Math.abs(Number(s)) >= 10) s = n.toFixed(1);
+      if (digits > 2) return s.replace(/0+$/, '').replace(/\.$/, '') || '0';
+      return s;
+    }
     function fmtCost(v, currency, rate, sourceCurrency) {
       const n = toDisplayMoney(v, currency, rate, sourceCurrency);
       const sym = String(currency || 'CNY').toUpperCase() === 'USD' ? '$' : '¥';
-      if (!(n > 0)) return sym + '0';
-      if (n >= 1) return sym + n.toFixed(2);
-      if (n >= 0.01) return sym + n.toFixed(4);
-      return sym + n.toFixed(6);
+      if (!Number.isFinite(n)) return sym + '—';
+      return sym + amountNumberText(n);
     }
     function fmtMoney(v, currency, rate, sourceCurrency) {
-      const n = toDisplayMoney(v, currency, rate, sourceCurrency);
-      const sym = String(currency || 'CNY').toUpperCase() === 'USD' ? '$' : '¥';
-      return sym + (Number.isFinite(n) ? n.toFixed(2) : '—');
+      return fmtCost(v, currency, rate, sourceCurrency);
     }
     function fmtBalance(v, currency, rate, sourceCurrency) {
       return fmtMoney(v, currency, rate, sourceCurrency);
@@ -799,6 +812,29 @@ window.__ModuleLoader__.load({
         } catch (err) { setNote('保存失败：' + String((err && err.message) || err)); }
         finally { setBusy(false); }
       }
+      async function applyCurrency(next) {
+        if (currencyState === next) return;
+        const minValue = Number(minVal), capValue = Number(cap);
+        const lo = 1, hi = isTotal ? 100 : 10;
+        if (!Number.isFinite(minValue) || minValue < 0.5 || minValue > hi) { setNote('最小值需要 0.5–' + hi + ' 元'); return; }
+        if (!Number.isFinite(capValue) || capValue < lo || capValue > hi) { setNote('最大值需要 ' + lo + '–' + hi + ' 元'); return; }
+        if (minValue > capValue) { setNote('最小值不能大于最大值'); return; }
+        setBusy(true); setNote('');
+        try {
+          const settings = { ...base, currency: next };
+          if (isTotal) {
+            settings.totalMin = minValue; settings.totalCap = capValue;
+            settings.totalLabelMode = labelMode; settings.totalAmountMode = amountMode;
+            settings.period = period;
+          } else {
+            settings.messageMin = minValue; settings.messageCap = capValue;
+            settings.messageLabelMode = labelMode; settings.messageAmountMode = amountMode;
+          }
+          await savePrefs(sessionId, settings, sessionId ? 'session' : 'global', kind);
+          setCurrencyState(next); setNote('币种已切换');
+        } catch (err) { setNote('切换失败：' + String((err && err.message) || err)); }
+        finally { setBusy(false); }
+      }
       const selStyle = { height: 30, borderRadius: 8, border: '1px solid #2a2b30', background: '#202125', color: '#e7e8ea', font: 'inherit', fontSize: 12.5, padding: '0 8px' };
       return h('div', { className: 'uc-overlay', onClick: onClose },
         h('style', null, CSS),
@@ -836,8 +872,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '计费币种（全局）'),
             h('div', { className: 'uc-seg' },
-              h('button', { type: 'button', className: currencyState === 'CNY' ? 'active' : '', onClick: () => setCurrencyState('CNY') }, '人民币 ¥'),
-              h('button', { type: 'button', className: currencyState === 'USD' ? 'active' : '', onClick: () => setCurrencyState('USD') }, '美元 $')),
+              h('button', { type: 'button', disabled: busy, className: currencyState === 'CNY' ? 'active' : '', onClick: () => applyCurrency('CNY') }, '人民币 ¥'),
+              h('button', { type: 'button', disabled: busy, className: currencyState === 'USD' ? 'active' : '', onClick: () => applyCurrency('USD') }, '美元 $')),
             h('span', { className: 'uc-lbl' }, currencyState === 'USD' ? '金额按 1 USD = ¥' + fxNum(fxRate).toFixed(4) + ' 换算' : '')),
           h('div', { className: 'uc-card', style: { marginTop: 10 } },
             h('div', { className: 'uc-label', style: { fontSize: 12, marginBottom: 4 } }, '美元单价（每百万 tokens，1 USD = ¥' + fxNum(fxRate).toFixed(4) + '）'),
