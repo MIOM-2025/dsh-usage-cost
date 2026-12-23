@@ -180,7 +180,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- per-session display preferences ----------
-    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 100, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', gaugeInnerMin: 0.25, gaugeInnerCap: 100, gaugeOuterMin: 1, gaugeOuterCap: 100, period: 'all', currency: 'CNY' };
+    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 100, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', gaugeInnerMin: 0.25, gaugeInnerCap: null, gaugeOuterMin: 1, gaugeOuterCap: null, period: 'all', currency: 'CNY' };
     const prefsStore = { data: new Map(), listeners: new Map(), inflight: new Map() };
 
     function notifyPrefs(sessionId) {
@@ -306,8 +306,9 @@ window.__ModuleLoader__.load({
       const floor = isOuter ? 1 : 0.25;
       const defCap = isOuter ? 100 : 5;
       const v = Math.max(0, Number(value) || 0);
-      let max = Number(cap);
-      if (!Number.isFinite(max) || max < floor) max = defCap;
+      const unlimited = cap === null || cap === undefined || cap === '' || cap === 'inf' || cap === Infinity;
+      let max = unlimited ? Infinity : Number(cap);
+      if (!unlimited && (!Number.isFinite(max) || max < floor)) max = defCap;
       let low = isOuter ? outerMinimum(min) : innerMinimum(min);
       if (low === undefined) low = floor;
       if (low > max) low = max;
@@ -329,7 +330,8 @@ window.__ModuleLoader__.load({
       } else {
         r = Math.max(low, Math.ceil(need - 1e-9));
       }
-      if (!Number.isFinite(r) || r > max + 1e-9) return max;
+      if (!Number.isFinite(r)) return low;
+      if (!unlimited && r > max + 1e-9) return max;
       return r;
     }
 
@@ -338,12 +340,15 @@ window.__ModuleLoader__.load({
       if (minValue === undefined) {
         return { error: label + (ring === 'outer' ? '最小值需要是 1、5、10、15…（5 元一档）' : '最小值需要是 0.25、0.5 或 ≥1 的整数') };
       }
-      const capValue = Number(capText);
+      const capTrim = capText === null || capText === undefined ? '' : String(capText).trim();
+      if (capTrim === '') return { min: minValue, cap: null };
+      const capValue = Number(capTrim);
       if (!Number.isFinite(capValue) || capValue < minValue) {
-        return { error: label + '最大值需要不小于最小值（无上限）' };
+        return { error: label + '最大值留空表示无上限，或输入不小于最小值的数字' };
       }
       return { min: minValue, cap: capValue };
     }
+    function capText(v) { return v === null || v === undefined ? '' : String(v); }
 
     // 用量页的大表盘：总用量图标的放大版（外圈余额、内圈本周期用量），两圈使用各自量程。
     function DualGauge({ innerFrac, outerFrac, innerRed, outerToneName, text, label, periodTag }) {
@@ -749,9 +754,9 @@ window.__ModuleLoader__.load({
       const periodText = periodTotal === null ? '—' : fmtCost(periodTotal, currency, fxRate);
       const allText = data && Number.isFinite(Number(data.allTotal)) ? fmtCost(Number(data.allTotal), currency, fxRate) : '—';
       const gaugeInnerMin = Number.isFinite(Number(prefs.gaugeInnerMin)) ? Number(prefs.gaugeInnerMin) : DEFAULT_PREFS.gaugeInnerMin;
-      const gaugeInnerCap = Number.isFinite(Number(prefs.gaugeInnerCap)) ? Number(prefs.gaugeInnerCap) : DEFAULT_PREFS.gaugeInnerCap;
+      const gaugeInnerCap = prefs.gaugeInnerCap === null || prefs.gaugeInnerCap === undefined ? null : (Number.isFinite(Number(prefs.gaugeInnerCap)) ? Number(prefs.gaugeInnerCap) : null);
       const gaugeOuterMin = Number.isFinite(Number(prefs.gaugeOuterMin)) ? Number(prefs.gaugeOuterMin) : DEFAULT_PREFS.gaugeOuterMin;
-      const gaugeOuterCap = Number.isFinite(Number(prefs.gaugeOuterCap)) ? Number(prefs.gaugeOuterCap) : DEFAULT_PREFS.gaugeOuterCap;
+      const gaugeOuterCap = prefs.gaugeOuterCap === null || prefs.gaugeOuterCap === undefined ? null : (Number.isFinite(Number(prefs.gaugeOuterCap)) ? Number(prefs.gaugeOuterCap) : null);
       const ringRange = autoRange(periodTotal || 0, gaugeInnerCap, gaugeInnerMin, 'inner');
       const ringFrac = periodTotal ? Math.max(0, periodTotal / ringRange) : 0;
       const balanceRange = autoRange(balanceNum || 0, gaugeOuterCap, gaugeOuterMin, 'outer');
@@ -990,16 +995,16 @@ window.__ModuleLoader__.load({
     function GaugeSettings({ prefs, onClose }) {
       const base = prefs || DEFAULT_PREFS;
       const [innerMinVal, setInnerMinVal] = useState(String(base.gaugeInnerMin ?? DEFAULT_PREFS.gaugeInnerMin));
-      const [innerCapVal, setInnerCapVal] = useState(String(base.gaugeInnerCap ?? DEFAULT_PREFS.gaugeInnerCap));
+      const [innerCapVal, setInnerCapVal] = useState(capText(base.gaugeInnerCap ?? DEFAULT_PREFS.gaugeInnerCap));
       const [outerMinVal, setOuterMinVal] = useState(String(base.gaugeOuterMin ?? DEFAULT_PREFS.gaugeOuterMin));
-      const [outerCapVal, setOuterCapVal] = useState(String(base.gaugeOuterCap ?? DEFAULT_PREFS.gaugeOuterCap));
+      const [outerCapVal, setOuterCapVal] = useState(capText(base.gaugeOuterCap ?? DEFAULT_PREFS.gaugeOuterCap));
       const [busy, setBusy] = useState(false);
       const [note, setNote] = useState('');
       useEffect(() => {
         setInnerMinVal(String(base.gaugeInnerMin ?? DEFAULT_PREFS.gaugeInnerMin));
-        setInnerCapVal(String(base.gaugeInnerCap ?? DEFAULT_PREFS.gaugeInnerCap));
+        setInnerCapVal(capText(base.gaugeInnerCap ?? DEFAULT_PREFS.gaugeInnerCap));
         setOuterMinVal(String(base.gaugeOuterMin ?? DEFAULT_PREFS.gaugeOuterMin));
-        setOuterCapVal(String(base.gaugeOuterCap ?? DEFAULT_PREFS.gaugeOuterCap));
+        setOuterCapVal(capText(base.gaugeOuterCap ?? DEFAULT_PREFS.gaugeOuterCap));
       }, [base.gaugeInnerMin, base.gaugeInnerCap, base.gaugeOuterMin, base.gaugeOuterCap]);
       async function save() {
         const inner = parseRingRange(innerMinVal, innerCapVal, '内圈', 'inner');
@@ -1021,22 +1026,22 @@ window.__ModuleLoader__.load({
               h('div', { className: 'uc-title' }, '总量表设置'),
               h('div', { className: 'uc-sub' }, '用量页大表盘（总用量图标放大版）的量程')),
             h('button', { type: 'button', className: 'uc-close', onClick: onClose, 'aria-label': '关闭', style: { marginLeft: 'auto' } }, '×')),
-          h('div', { className: 'uc-hint', style: { marginTop: 0 } }, '大表盘：内圈 = 一日/一周/一月全部会话合计用量，外圈 = 账号总余额。内圈最大量程默认 100，可继续调大。'),
+          h('div', { className: 'uc-hint', style: { marginTop: 0 } }, '大表盘：内圈 = 一日/一周/一月全部会话合计用量，外圈 = 账号总余额。内圈/外圈最大值留空 = 无上限（默认无上限）。'),
           h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '内圈'),
             h('span', { className: 'uc-lbl' }, '最小值'),
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 0.25, value: innerMinVal, onChange: (e) => setInnerMinVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '最大值'),
-            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 'any', value: innerCapVal, onChange: (e) => setInnerCapVal(e.target.value) }),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 'any', value: innerCapVal, placeholder: '留空 = 无上限', onChange: (e) => setInnerCapVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '元')),
           h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '外圈'),
             h('span', { className: 'uc-lbl' }, '最小值'),
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 5, value: outerMinVal, onChange: (e) => setOuterMinVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '最大值'),
-            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 'any', value: outerCapVal, onChange: (e) => setOuterCapVal(e.target.value) }),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 'any', value: outerCapVal, placeholder: '留空 = 无上限', onChange: (e) => setOuterCapVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '元')),
-          h('div', { className: 'uc-hint' }, note || '内圈最小值 0.25 / 0.5 / 1、2、3…；外圈最小值 1、5、10、15…；最大值需不小于最小值，无上限；输入按人民币。'),
+          h('div', { className: 'uc-hint' }, note || '内圈最小值 0.25 / 0.5 / 1、2、3…；外圈最小值 1、5、10、15…；最大值留空表示无上限，否则需不小于最小值；输入按人民币。'),
           h('div', { className: 'uc-settings-actions' },
             h('button', { type: 'button', className: 'uc-save', onClick: onClose }, '取消'),
             h('button', { type: 'button', className: 'uc-save', disabled: busy, onClick: save }, busy ? '保存中…' : '保存'))));
@@ -1054,9 +1059,9 @@ window.__ModuleLoader__.load({
       const baseLabel = isTotal && rawLabel === 'snapshot' ? 'value' : rawLabel;
       const baseAmount = isTotal ? base.totalAmountMode : base.messageAmountMode;
       const [innerMinVal, setInnerMinVal] = useState(String(baseInnerMin));
-      const [innerCapVal, setInnerCapVal] = useState(String(baseInnerCap));
+      const [innerCapVal, setInnerCapVal] = useState(capText(baseInnerCap));
       const [outerMinVal, setOuterMinVal] = useState(String(baseOuterMin));
-      const [outerCapVal, setOuterCapVal] = useState(String(baseOuterCap));
+      const [outerCapVal, setOuterCapVal] = useState(capText(baseOuterCap));
       const [labelMode, setLabelMode] = useState(baseLabel);
       const [amountMode, setAmountMode] = useState(baseAmount);
       const [period, setPeriod] = useState(base.period);
@@ -1064,9 +1069,9 @@ window.__ModuleLoader__.load({
       const [note, setNote] = useState('');
       useEffect(() => {
         setInnerMinVal(String(baseInnerMin));
-        setInnerCapVal(String(baseInnerCap));
+        setInnerCapVal(capText(baseInnerCap));
         setOuterMinVal(String(baseOuterMin));
-        setOuterCapVal(String(baseOuterCap));
+        setOuterCapVal(capText(baseOuterCap));
         setLabelMode(baseLabel);
         setAmountMode(baseAmount);
         setPeriod(base.period);
@@ -1128,14 +1133,14 @@ window.__ModuleLoader__.load({
             h('span', { className: 'uc-lbl' }, '最小值'),
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 0.25, value: innerMinVal, onChange: (e) => setInnerMinVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '最大值'),
-            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 'any', value: innerCapVal, onChange: (e) => setInnerCapVal(e.target.value) }),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 'any', value: innerCapVal, placeholder: '留空 = 无上限', onChange: (e) => setInnerCapVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '元')),
           h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '外圈'),
             h('span', { className: 'uc-lbl' }, '最小值'),
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 5, value: outerMinVal, onChange: (e) => setOuterMinVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '最大值'),
-            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 'any', value: outerCapVal, onChange: (e) => setOuterCapVal(e.target.value) }),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 'any', value: outerCapVal, placeholder: '留空 = 无上限', onChange: (e) => setOuterCapVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '元')),
           isTotal ? h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '周期'),
@@ -1169,7 +1174,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'uc-drow' }, h('span', null, ''), h('span', null, '峰时 ' + fmtUnitPrice(PRICES.flash.hit[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.miss[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.out[1], 'USD', fxRate))),
             h('div', { className: 'uc-drow' }, h('span', null, 'Pro'), h('span', null, '闲时 ' + fmtUnitPrice(PRICES.pro.hit[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.miss[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.out[0], 'USD', fxRate))),
             h('div', { className: 'uc-drow' }, h('span', null, ''), h('span', null, '峰时 ' + fmtUnitPrice(PRICES.pro.hit[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.miss[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.out[1], 'USD', fxRate)))),
-          h('div', { className: 'uc-hint' }, note || '内圈最小值：0.25、0.5、1、2、3…；外圈最小值：1、5、10、15…（5 元一档）；四套量程的最大值都可自行设置（无上限）。四个圈的量程各自独立；周期和显示模式保存后生效。量程输入按人民币；显示金额按所选币种换算。'),
+          h('div', { className: 'uc-hint' }, note || '内圈最小值：0.25、0.5、1、2、3…；外圈最小值：1、5、10、15…（5 元一档）；四套量程的最大值都可自行设置，留空表示无上限。四个圈的量程各自独立；周期和显示模式保存后生效。量程输入按人民币；显示金额按所选币种换算。'),
           h('div', { className: 'uc-settings-actions' },
             h('button', { type: 'button', className: 'uc-save', onClick: onClose }, '取消'),
             h('button', { type: 'button', className: 'uc-save', disabled: busy, onClick: () => save('session') }, busy ? '保存中…' : '保存到本会话'),

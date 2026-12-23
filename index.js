@@ -48,8 +48,8 @@ const DEFAULT_PREFS = {
   totalInnerMin: 0.25, totalInnerCap: 100,
   totalOuterMin: 1, totalOuterCap: 100,
   totalLabelMode: 'range', totalAmountMode: 'usage',
-  gaugeInnerMin: 0.25, gaugeInnerCap: 100,
-  gaugeOuterMin: 1, gaugeOuterCap: 100,
+  gaugeInnerMin: 0.25, gaugeInnerCap: null,
+  gaugeOuterMin: 1, gaugeOuterCap: null,
   period: 'all', currency: 'CNY',
 };
 const KIND_FIELDS = {
@@ -86,22 +86,33 @@ function normalizePrefs(raw, base) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const b = base && typeof base === 'object' ? base : DEFAULT_PREFS;
   // 四个图标圈 + 用量页大表盘的最小/最大量程各自独立。旧版 messageMin/messageCap/totalMin/totalCap 不再使用；
-  // 新字段缺失时用基线或默认值补全（0.25/5、1/100；大表盘内圈默认 100），确保界面上总有预填值。
+  // 新字段缺失时用基线或默认值补全；null/空表示最大值无上限。消息内圈默认 0.25/5、总用量内圈 0.25/100、外圈 0.25/100，大表盘内圈/外圈默认无上限。
   const range = (minKey, capKey, ring, defMin, defCap) => {
     const readMin = ring === 'outer' ? outerMinimum : innerMinimum;
     const min = readMin(src[minKey]) ?? readMin(b[minKey]) ?? defMin;
-    const srcCap = Number(src[capKey]);
-    const baseCap = Number(b[capKey]);
-    const cap = Number.isFinite(srcCap) && srcCap >= min ? srcCap
-      : (Number.isFinite(baseCap) && baseCap >= min ? baseCap : Math.max(defCap, min));
-    return { min, cap };
+    const capOf = (value) => {
+      if (value === null || value === '' || value === 'inf' || value === Infinity) return null;
+      if (value === undefined) return undefined;
+      const n = Number(value);
+      return Number.isFinite(n) && n >= min ? n : undefined;
+    };
+    const baseCap = capOf(b[capKey]);
+    let cap;
+    if (Object.prototype.hasOwnProperty.call(src, capKey)) {
+      const srcCap = capOf(src[capKey]);
+      cap = srcCap !== undefined ? srcCap : (baseCap !== undefined ? baseCap : defCap);
+    } else {
+      cap = baseCap !== undefined ? baseCap : defCap;
+    }
+    if (cap !== null && cap !== undefined && cap < min) cap = defCap !== null ? Math.max(defCap, min) : null;
+    return { min, cap: cap === undefined ? null : cap };
   };
   const messageInner = range('messageInnerMin', 'messageInnerCap', 'inner', 0.25, 5);
   const messageOuter = range('messageOuterMin', 'messageOuterCap', 'outer', 1, 100);
   const totalInner = range('totalInnerMin', 'totalInnerCap', 'inner', 0.25, 100);
   const totalOuter = range('totalOuterMin', 'totalOuterCap', 'outer', 1, 100);
-  const gaugeInner = range('gaugeInnerMin', 'gaugeInnerCap', 'inner', 0.25, 100);
-  const gaugeOuter = range('gaugeOuterMin', 'gaugeOuterCap', 'outer', 1, 100);
+  const gaugeInner = range('gaugeInnerMin', 'gaugeInnerCap', 'inner', 0.25, null);
+  const gaugeOuter = range('gaugeOuterMin', 'gaugeOuterCap', 'outer', 1, null);
   const legacyLabel = LABEL_MODES.has(src.labelMode) ? src.labelMode : undefined;
   const legacyAmount = AMOUNT_MODES.has(src.amountMode) ? src.amountMode : undefined;
   const label = (key) => LABEL_MODES.has(src[key]) ? src[key] : (legacyLabel || b[key]);
