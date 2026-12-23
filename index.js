@@ -45,7 +45,7 @@ const DEFAULT_PREFS = {
   messageInnerMin: 0.25, messageInnerCap: 5,
   messageOuterMin: 1, messageOuterCap: 100,
   messageLabelMode: 'range', messageAmountMode: 'usage',
-  totalInnerMin: 0.25, totalInnerCap: 5,
+  totalInnerMin: 0.25, totalInnerCap: 100,
   totalOuterMin: 1, totalOuterCap: 100,
   totalLabelMode: 'range', totalAmountMode: 'usage',
   gaugeInnerMin: 0.25, gaugeInnerCap: 100,
@@ -98,7 +98,7 @@ function normalizePrefs(raw, base) {
   };
   const messageInner = range('messageInnerMin', 'messageInnerCap', 'inner', 0.25, 5);
   const messageOuter = range('messageOuterMin', 'messageOuterCap', 'outer', 1, 100);
-  const totalInner = range('totalInnerMin', 'totalInnerCap', 'inner', 0.25, 5);
+  const totalInner = range('totalInnerMin', 'totalInnerCap', 'inner', 0.25, 100);
   const totalOuter = range('totalOuterMin', 'totalOuterCap', 'outer', 1, 100);
   const gaugeInner = range('gaugeInnerMin', 'gaugeInnerCap', 'inner', 0.25, 100);
   const gaugeOuter = range('gaugeOuterMin', 'gaugeOuterCap', 'outer', 1, 100);

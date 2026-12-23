@@ -180,7 +180,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- per-session display preferences ----------
-    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 5, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', gaugeInnerMin: 0.25, gaugeInnerCap: 100, gaugeOuterMin: 1, gaugeOuterCap: 100, period: 'all', currency: 'CNY' };
+    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 100, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', gaugeInnerMin: 0.25, gaugeInnerCap: 100, gaugeOuterMin: 1, gaugeOuterCap: 100, period: 'all', currency: 'CNY' };
     const prefsStore = { data: new Map(), listeners: new Map(), inflight: new Map() };
 
     function notifyPrefs(sessionId) {
@@ -892,9 +892,14 @@ window.__ModuleLoader__.load({
           setTimeout(() => { el.style.outline = prevOutline; el.style.outlineOffset = prevOffset; el.style.borderRadius = prevRadius; }, 1800);
         } catch (err) {}
       }
+      const fullLoaded = !!fullRows;
       const effectivePeriodRows = isTotal ? allViewRows.filter((row) => inPeriod(row.time, viewPeriod)) : periodRows;
-      const effectiveSessionTotal = allViewRows.reduce((sum, row) => sum + row.cost, 0);
-      const viewCost = isTotal ? effectivePeriodRows.reduce((sum, row) => sum + row.cost, 0) : cost;
+      const effectiveSessionTotal = fullLoaded ? allViewRows.reduce((sum, row) => sum + row.cost, 0) : sessionTotal;
+      const viewCost = isTotal
+        ? (fullLoaded
+          ? effectivePeriodRows.reduce((sum, row) => sum + row.cost, 0)
+          : (viewPeriod === period && Number.isFinite(Number(totalUsage)) ? Number(totalUsage) : effectivePeriodRows.reduce((sum, row) => sum + row.cost, 0)))
+        : cost;
       const innerCap = isTotal ? prefs.totalInnerCap : prefs.messageInnerCap;
       const innerMin = isTotal ? prefs.totalInnerMin : prefs.messageInnerMin;
       const outerCap = isTotal ? prefs.totalOuterCap : prefs.messageOuterCap;
