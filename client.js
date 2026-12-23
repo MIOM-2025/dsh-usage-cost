@@ -370,8 +370,8 @@ window.__ModuleLoader__.load({
           h('circle', { className: 'uc-rp', cx: 100, cy: 100, r: 58, fill: 'none', stroke: tone.main, strokeWidth: 8.1, strokeLinecap: 'round', strokeDasharray: outerDash + ' ' + Math.max(0, C_OUT - outerDash), transform: 'rotate(-90 100 100)', style: { filter: 'drop-shadow(0 0 4px ' + tone.glow + ')', opacity: outerToneName !== 'over' && outerDash > 0.0001 ? 1 : 0 } }),
           h('circle', { cx: 100, cy: 100, r: 41.2, fill: 'none', stroke: innerTrack, strokeWidth: 6.9 }),
           h('circle', { className: 'uc-rp', cx: 100, cy: 100, r: 41.2, fill: 'none', stroke: innerColor, strokeWidth: 8.1, strokeLinecap: 'round', strokeDasharray: innerDash + ' ' + Math.max(0, C_IN - innerDash), transform: 'rotate(-90 100 100)', style: { filter: 'drop-shadow(0 0 4px ' + innerGlow + ')', opacity: innerDash > 0.0001 ? 1 : 0 } }),
-          h('polyline', { points: '86,20 96,20 106,34', fill: 'none', stroke: innerColor, strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
-          h('polyline', { points: '160,160 160,150 154,142', fill: 'none', stroke: tone.main, strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('polyline', { points: '86,20 96,20 100,54.7', fill: 'none', stroke: innerColor, strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('polyline', { points: '160,160 160,150 149,139', fill: 'none', stroke: tone.main, strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
           h('g', { transform: 'translate(100 100) scale(4.365) translate(-10 -10)' },
             String(currency || 'CNY').toUpperCase() === 'USD'
               ? h('text', { x: 10, y: 14.6, fontSize: 12, fontWeight: 700, textAnchor: 'middle', fill: tone.main, stroke: 'none', style: Object.assign({}, labelStyle, { filter: 'drop-shadow(0 0 2px ' + tone.glow + ')' }) }, '$')
