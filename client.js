@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const { useState, useEffect } = React;
+    const { useState, useEffect, useRef } = React;
     let ReactDOM = null;
     try { ReactDOM = require('react-dom'); } catch {}
 
@@ -346,7 +346,7 @@ window.__ModuleLoader__.load({
     }
 
     // 用量页的大表盘：总用量图标的放大版（外圈余额、内圈本周期用量），两圈使用各自量程。
-    function DualGauge({ innerFrac, outerFrac, innerRed, outerToneName, text, label }) {
+    function DualGauge({ innerFrac, outerFrac, innerRed, outerToneName, text, label, periodTag }) {
       const dark = useDarkTheme();
       const palette = dark ? TONES : LIGHT_TONES;
       const tone = palette[outerToneName] || palette.normal;
@@ -365,7 +365,8 @@ window.__ModuleLoader__.load({
           h('circle', { className: 'uc-rp', cx: 60, cy: 60, r: 38, fill: 'none', stroke: innerColor, strokeWidth: 2.4, strokeLinecap: 'round', strokeDasharray: innerDash + ' ' + Math.max(0, C_IN - innerDash), transform: 'rotate(-90 60 60)', style: { filter: 'drop-shadow(0 0 3px ' + innerGlow + ')' } })),
         h('div', { style: { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', pointerEvents: 'none', gap: 2 } },
           h('div', { className: 'uc-dual-num' }, text),
-          label ? h('div', { className: 'uc-dual-label' }, label) : null));
+          label ? h('div', { className: 'uc-dual-label' }, label) : null),
+        periodTag ? h('div', { style: { position: 'absolute', left: 22, bottom: 16, fontSize: 13, lineHeight: 1, fontWeight: 500, color: dark ? '#9aa0a6' : '#6f7278', WebkitTextStroke: '2px ' + (dark ? '#000' : '#fff'), pointerEvents: 'none' } }, periodTag) : null);
     }
 
     function inPeriod(timeMs, period) {
@@ -378,6 +379,9 @@ window.__ModuleLoader__.load({
     }
     function periodLabel(period) {
       return period === 'all' ? '全部' : period === 'month' ? '一月' : period === 'week' ? '一周' : '一日';
+    }
+    function periodTagChar(period) {
+      return period === 'all' ? '全' : period === 'week' ? '周' : period === 'month' ? '月' : '日';
     }
 
     const sessionSpendCache = new WeakMap();
@@ -549,7 +553,7 @@ window.__ModuleLoader__.load({
       return w;
     }
 
-    function CoinIcon({ outerFrac, innerFrac, outerToneName, innerLabel, outerLabel, currency, dark = true }) {
+    function CoinIcon({ outerFrac, innerFrac, outerToneName, innerLabel, outerLabel, currency, dark = true, periodTag }) {
       const maxW = Math.max(labelUnits(innerLabel), labelUnits(outerLabel));
       const xMin = 3.5 - maxW - 0.6;
       const xMax = 19.5 + maxW + 0.6;
@@ -578,7 +582,8 @@ window.__ModuleLoader__.load({
           h('polyline', { points: '23.6,16.0 23.6,13.4 21.95,12.0', fill: 'none', stroke: tone.main, strokeWidth: 0.8, strokeLinecap: 'round', strokeLinejoin: 'round' }),
           h('text', { x: 19.5, y: 21.8, fontSize: 8, fontWeight: 400, textAnchor: 'start', fill: tone.main, stroke: labelStroke, strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, outerLabel),
           h('text', { x: 3.5, y: 7.5, fontSize: 8, fontWeight: 400, textAnchor: 'end', fill: innerColor, stroke: labelStroke, strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, innerLabel),
-        ));
+        ),
+        periodTag ? h('span', { style: { position: 'absolute', left: 0, bottom: -1, fontSize: 8, lineHeight: 1, fontWeight: 400, whiteSpace: 'nowrap', color: dark ? '#9aa0a6' : '#6f7278', WebkitTextStroke: '1.2px ' + (dark ? '#000' : '#fff'), pointerEvents: 'none' } }, periodTag) : null);
     }
 
     const RING_TONES = {
@@ -675,7 +680,8 @@ window.__ModuleLoader__.load({
       const [details, setDetails] = useState({});
       const [detailError, setDetailError] = useState('');
       const [detailLoading, setDetailLoading] = useState('');
-      const [period, setPeriod] = useState('day');
+      const [period, setPeriod] = useState(() => (prefs && prefs.period) || 'day');
+      const periodTouched = useRef(false);
       const [currencyBusy, setCurrencyBusy] = useState(false);
       const [gaugeOpen, setGaugeOpen] = useState(false);
       useEffect(() => {
@@ -689,6 +695,11 @@ window.__ModuleLoader__.load({
         return () => { alive = false; };
       }, []);
       useEffect(() => { fetchPrefs('', true).catch(() => {}); }, []);
+      useEffect(() => {
+        if (!prefsResp || periodTouched.current) return;
+        const p = prefs && (prefs.period === 'all' || prefs.period === 'day' || prefs.period === 'week' || prefs.period === 'month') ? prefs.period : 'day';
+        setPeriod(p);
+      }, [prefsResp]);
       async function changeCurrency(next) {
         if (currencyBusy || next === currency) return;
         setCurrencyBusy(true);
@@ -716,7 +727,7 @@ window.__ModuleLoader__.load({
       const sessions = (data && data.sessions) || [];
       const balanceNum = overview && overview.balance && overview.balance.ok && Number.isFinite(Number(overview.balance.total)) ? Number(overview.balance.total) : null;
       const balance = balanceNum !== null ? fmtMoney(balanceNum, currency, fxRate, overview.balance.currency) : '—';
-      const periodTotal = data && data.periodTotals && Number.isFinite(Number(data.periodTotals[period])) ? Number(data.periodTotals[period]) : (period === 'day' && data && Number.isFinite(Number(data.todayTotal)) ? Number(data.todayTotal) : null);
+      const periodTotal = data && data.periodTotals && Number.isFinite(Number(data.periodTotals[period])) ? Number(data.periodTotals[period]) : (period === 'all' && data && Number.isFinite(Number(data.allTotal)) ? Number(data.allTotal) : (period === 'day' && data && Number.isFinite(Number(data.todayTotal)) ? Number(data.todayTotal) : null));
       const periodText = periodTotal === null ? '—' : fmtCost(periodTotal, currency, fxRate);
       const allText = data && Number.isFinite(Number(data.allTotal)) ? fmtCost(Number(data.allTotal), currency, fxRate) : '—';
       const gaugeInnerMin = Number.isFinite(Number(prefs.gaugeInnerMin)) ? Number(prefs.gaugeInnerMin) : DEFAULT_PREFS.gaugeInnerMin;
@@ -730,7 +741,7 @@ window.__ModuleLoader__.load({
       const balanceOver = balanceNum !== null && balanceNum > balanceRange + 1e-9;
       const moneySym = moneySymbol(currency);
       const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, background: 'rgba(128,128,128,.10)' } },
-        [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setPeriod(id), style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: 'pointer', color: 'inherit', background: period === id ? 'rgba(128,128,128,.28)' : 'transparent' } }, label)));
+        [['all', '全部'], ['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => { periodTouched.current = true; setPeriod(id); }, style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: 'pointer', color: 'inherit', background: period === id ? 'rgba(128,128,128,.28)' : 'transparent' } }, label)));
       const currencyTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, background: 'rgba(128,128,128,.10)' } },
         [['CNY', '¥ 人民币'], ['USD', '$ 美元']].map(([id, label]) => h('button', { key: id, type: 'button', disabled: currencyBusy, onClick: () => changeCurrency(id), style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: currencyBusy ? 'default' : 'pointer', opacity: currencyBusy ? 0.6 : 1, color: 'inherit', background: currency === id ? 'rgba(128,128,128,.28)' : 'transparent' } }, label)));
       const toolbar = h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 } }, periodTabs, currencyTabs);
@@ -738,7 +749,7 @@ window.__ModuleLoader__.load({
       const top = h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.75 } }, '只读统计：点击会话展开它的全部消息用量。大表盘是总用量图标的放大版（外圈 = 账号总余额，内圈 = 本周期全部会话用量），量程用表盘右上角的「设置」单独调整。');
       const ringCard = h('div', { style: { ...cardStyle, position: 'relative', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto', padding: '16px 16px 10px', marginBottom: 4 } },
         h('button', { type: 'button', onClick: () => setGaugeOpen(true), style: { position: 'absolute', top: 8, right: 8, border: '1px solid rgba(128,128,128,.35)', background: 'transparent', color: 'inherit', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer', opacity: 0.85 } }, '设置'),
-        h(DualGauge, { innerFrac: ringFrac, outerFrac: balanceFrac, innerRed: ringFrac > 0.75, outerToneName: balanceOver ? 'over' : 'normal', text: periodText, label: '最近' + periodLabel(period) }),
+        h(DualGauge, { innerFrac: ringFrac, outerFrac: balanceFrac, innerRed: ringFrac > 0.75, outerToneName: balanceOver ? 'over' : 'normal', text: periodText, label: period === 'all' ? '全部' : '最近' + periodLabel(period), periodTag: periodTagChar(period) }),
         h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'center', fontSize: 11, opacity: 0.68, marginTop: 4 } },
           h('span', null, '内圈量程 ' + moneySym + fmtRange(ringRange, currency, fxRate)),
           h('span', null, '外圈量程 ' + moneySym + fmtRange(balanceRange, currency, fxRate))),
@@ -1293,6 +1304,7 @@ window.__ModuleLoader__.load({
         },
       }, h(CoinIcon, {
         outerFrac, innerFrac, outerToneName, innerLabel, outerLabel, currency, dark,
+        periodTag: totalMode ? periodTagChar(prefs.period) : null,
       }),
       rightText ? h('span', { style: { fontWeight: 400, lineHeight: 1 } }, rightText) : null);
 

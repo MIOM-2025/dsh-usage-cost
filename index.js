@@ -627,7 +627,7 @@ export function apply(ctx) {
         for (let i = 0; i < n; i++) total += dayTotals.get(dayKeyAt(i)) || 0;
         return total;
       };
-      const periodTotals = { day: sumDays(1), week: sumDays(7), month: sumDays(30) };
+      const periodTotals = { all: allTotal, day: sumDays(1), week: sumDays(7), month: sumDays(30) };
       return { todayTotal: periodTotals.day, allTotal, today: todayKey, periodTotals, sessions };
     })();
     try {
