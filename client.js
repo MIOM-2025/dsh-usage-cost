@@ -180,7 +180,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- per-session display preferences ----------
-    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 5, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', period: 'day', currency: 'CNY' };
+    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 5, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', gaugeInnerMin: 0.25, gaugeInnerCap: 100, gaugeOuterMin: 1, gaugeOuterCap: 100, period: 'day', currency: 'CNY' };
     const prefsStore = { data: new Map(), listeners: new Map(), inflight: new Map() };
 
     function notifyPrefs(sessionId) {
@@ -235,6 +235,15 @@ window.__ModuleLoader__.load({
       if (!r.ok || !d || d.ok === false) throw new Error((d && d.error) || ('HTTP ' + r.status));
       prefsStore.data.set(key, d);
       notifyPrefs(key);
+      // 币种是全局的：其它会话缓存的 prefs 也同步 effective.currency，避免用量页/图标显示旧币种。
+      const globalCurrency = d && d.effective && d.effective.currency;
+      if (globalCurrency) {
+        for (const [k, v] of [...prefsStore.data]) {
+          if (k === key || !v || !v.effective || v.effective.currency === globalCurrency) continue;
+          prefsStore.data.set(k, { ...v, effective: { ...v.effective, currency: globalCurrency } });
+          notifyPrefs(k);
+        }
+      }
       return d;
     }
 
@@ -322,6 +331,41 @@ window.__ModuleLoader__.load({
       }
       if (!Number.isFinite(r) || r > max + 1e-9) return max;
       return r;
+    }
+
+    function parseRingRange(minText, capText, label, ring) {
+      const minValue = ring === 'outer' ? outerMinimum(minText) : innerMinimum(minText);
+      if (minValue === undefined) {
+        return { error: label + (ring === 'outer' ? '最小值需要是 1、5、10、15…（5 元一档）' : '最小值需要是 0.25、0.5 或 ≥1 的整数') };
+      }
+      const capValue = Number(capText);
+      if (!Number.isFinite(capValue) || capValue < minValue) {
+        return { error: label + '最大值需要不小于最小值（无上限）' };
+      }
+      return { min: minValue, cap: capValue };
+    }
+
+    // 用量页的大表盘：总用量图标的放大版（外圈余额、内圈本周期用量），两圈使用各自量程。
+    function DualGauge({ innerFrac, outerFrac, innerRed, outerToneName, text, label }) {
+      const dark = useDarkTheme();
+      const palette = dark ? TONES : LIGHT_TONES;
+      const tone = palette[outerToneName] || palette.normal;
+      const innerColor = innerRed ? '#f2545b' : '#8fc7ff';
+      const innerTrack = innerRed ? 'rgba(242,84,91,.20)' : 'rgba(143,199,255,.18)';
+      const innerGlow = innerRed ? 'rgba(242,84,91,.42)' : 'rgba(120,190,255,.42)';
+      const C_OUT = 2 * Math.PI * 52;
+      const C_IN = 2 * Math.PI * 38;
+      const outerDash = (outerToneName === 'over' ? 0 : clamp01(outerFrac) * C_OUT);
+      const innerDash = clamp01(innerFrac) * C_IN;
+      return h('div', { style: { position: 'relative', width: 210, height: 210, flex: 'none' } },
+        h('svg', { viewBox: '0 0 120 120', width: 210, height: 210, 'aria-hidden': true, style: { display: 'block' } },
+          h('circle', { cx: 60, cy: 60, r: 52, fill: 'none', stroke: tone.track, strokeWidth: 3 }),
+          h('circle', { className: 'uc-rp', cx: 60, cy: 60, r: 52, fill: 'none', stroke: tone.main, strokeWidth: 3, strokeLinecap: 'round', strokeDasharray: outerDash + ' ' + Math.max(0, C_OUT - outerDash), transform: 'rotate(-90 60 60)', style: { filter: 'drop-shadow(0 0 3px ' + tone.glow + ')' } }),
+          h('circle', { cx: 60, cy: 60, r: 38, fill: 'none', stroke: innerTrack, strokeWidth: 2.4 }),
+          h('circle', { className: 'uc-rp', cx: 60, cy: 60, r: 38, fill: 'none', stroke: innerColor, strokeWidth: 2.4, strokeLinecap: 'round', strokeDasharray: innerDash + ' ' + Math.max(0, C_IN - innerDash), transform: 'rotate(-90 60 60)', style: { filter: 'drop-shadow(0 0 3px ' + innerGlow + ')' } })),
+        h('div', { style: { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', pointerEvents: 'none', gap: 2 } },
+          h('div', { className: 'uc-dual-num' }, text),
+          label ? h('div', { className: 'uc-dual-label' }, label) : null));
     }
 
     function inPeriod(timeMs, period) {
@@ -522,9 +566,9 @@ window.__ModuleLoader__.load({
       return h('span', { style: { position: 'relative', display: 'inline-flex', width: pxW + 'px', height: 20, flex: 'none', overflow: 'visible' } },
         h('svg', { viewBox: xMin.toFixed(1) + ' 0 ' + vbW.toFixed(1) + ' 24', width: pxW, height: 20, 'aria-hidden': true, style: { display: 'block', overflow: 'visible' } },
           h('circle', { cx: 12, cy: 12, r: 9.3, fill: 'none', stroke: tone.track, strokeWidth: 1.3 }),
-          outerToneName !== 'over' && oDash > 0.0001 ? h('circle', { cx: 12, cy: 12, r: 9.3, fill: 'none', stroke: tone.main, strokeWidth: 1.3, strokeLinecap: 'round', strokeDasharray: oDash + ' ' + Math.max(0, C_OUTER - oDash), transform: 'rotate(-90 12 12)', style: { filter: 'drop-shadow(0 0 2.4px ' + tone.glow + ')' } }) : null,
+          h('circle', { className: 'uc-rp', cx: 12, cy: 12, r: 9.3, fill: 'none', stroke: tone.main, strokeWidth: 1.3, strokeLinecap: 'round', strokeDasharray: (outerToneName === 'over' ? 0 : oDash) + ' ' + Math.max(0, C_OUTER - (outerToneName === 'over' ? 0 : oDash)), transform: 'rotate(-90 12 12)', style: { filter: 'drop-shadow(0 0 2.4px ' + tone.glow + ')', opacity: outerToneName !== 'over' && oDash > 0.0001 ? 1 : 0 } }),
           h('circle', { cx: 12, cy: 12, r: 6.6, fill: 'none', stroke: innerTrack, strokeWidth: 1.1 }),
-          iDash > 0.0001 ? h('circle', { cx: 12, cy: 12, r: 6.6, fill: 'none', stroke: innerColor, strokeWidth: 1.3, strokeLinecap: 'round', strokeDasharray: iDash + ' ' + Math.max(0, C_INNER - iDash), transform: 'rotate(-90 12 12)', style: { filter: 'drop-shadow(0 0 2.4px ' + innerGlow + ')' } }) : null,
+          h('circle', { className: 'uc-rp', cx: 12, cy: 12, r: 6.6, fill: 'none', stroke: innerColor, strokeWidth: 1.3, strokeLinecap: 'round', strokeDasharray: iDash + ' ' + Math.max(0, C_INNER - iDash), transform: 'rotate(-90 12 12)', style: { filter: 'drop-shadow(0 0 2.4px ' + innerGlow + ')', opacity: iDash > 0.0001 ? 1 : 0 } }),
           h('g', { transform: 'translate(12 12) scale(0.7) translate(-10 -10)' },
             String(currency || 'CNY').toUpperCase() === 'USD'
               ? h('text', { x: 10, y: 14.6, fontSize: 12, fontWeight: 700, textAnchor: 'middle', fill: tone.main, stroke: 'none', style: Object.assign({}, labelStyle, { filter: 'drop-shadow(0 0 2px ' + tone.glow + ')' }) }, '$')
@@ -554,7 +598,7 @@ window.__ModuleLoader__.load({
               h('stop', { offset: '0%', stopColor: g.a }), h('stop', { offset: '100%', stopColor: g.b }))),
           h('circle', { cx: 60, cy: 60, r: 54, fill: 'none', stroke: 'rgba(255,255,255,.07)', strokeWidth: 1, strokeDasharray: '1 5' }),
           h('circle', { cx: 60, cy: 60, r: 46, fill: 'none', stroke: g.track, strokeWidth: 4 }),
-          h('circle', { cx: 60, cy: 60, r: 46, fill: 'none', stroke: 'url(#' + gid + ')', strokeWidth: 4, strokeLinecap: 'round', strokeDasharray: dash + ' ' + Math.max(0, C - dash), transform: 'rotate(-90 60 60)', style: { filter: 'drop-shadow(0 0 5px ' + g.glow + ')' } })),
+          h('circle', { className: 'uc-rp', cx: 60, cy: 60, r: 46, fill: 'none', stroke: 'url(#' + gid + ')', strokeWidth: 4, strokeLinecap: 'round', strokeDasharray: dash + ' ' + Math.max(0, C - dash), transform: 'rotate(-90 60 60)', style: { filter: 'drop-shadow(0 0 5px ' + g.glow + ')' } })),
         h('div', { className: 'uc-ring-center' }, h('div', { className: 'uc-ring-pct' }, text), label ? h('div', { className: 'uc-ring-label' }, label) : null));
     }
 
@@ -580,7 +624,9 @@ window.__ModuleLoader__.load({
       .uc-ring-small .uc-ring-pct{font-size:14px}
       .uc-ring-label{font-size:11px;color:#8d8f95}
       .uc-ring-small .uc-ring-label{font-size:10px}
-      .uc-rp{transition:stroke-dasharray 1s cubic-bezier(.2,.8,.2,1)}
+      .uc-rp{transition:stroke-dasharray 1s cubic-bezier(.2,.8,.2,1), stroke .35s ease}
+      .uc-dual-num{font-size:27px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}
+      .uc-dual-label{font-size:11.5px;opacity:.62}
       .uc-section{font-size:11.5px;color:#8d8f95;margin:12px 0 7px}
       .uc-card{border:1px solid #2a2b30;border-radius:12px;background:#151619;padding:10px 12px}
       .uc-card + .uc-card{margin-top:8px}
@@ -629,6 +675,8 @@ window.__ModuleLoader__.load({
       const [detailError, setDetailError] = useState('');
       const [detailLoading, setDetailLoading] = useState('');
       const [period, setPeriod] = useState('day');
+      const [currencyBusy, setCurrencyBusy] = useState(false);
+      const [gaugeOpen, setGaugeOpen] = useState(false);
       useEffect(() => {
         let alive = true;
         setLoading(true);
@@ -639,6 +687,16 @@ window.__ModuleLoader__.load({
           .finally(() => { if (alive) setLoading(false); });
         return () => { alive = false; };
       }, []);
+      useEffect(() => { fetchPrefs('', true).catch(() => {}); }, []);
+      async function changeCurrency(next) {
+        if (currencyBusy || next === currency) return;
+        setCurrencyBusy(true);
+        try {
+          await savePrefs('', { ...prefs, currency: next }, 'global', '');
+        } catch (err) {
+          setError('切换币种失败：' + String((err && err.message) || err));
+        } finally { setCurrencyBusy(false); }
+      }
       async function toggleSession(id) {
         if (openId === id) { setOpenId(null); return; }
         setOpenId(id); setDetailError('');
@@ -655,18 +713,35 @@ window.__ModuleLoader__.load({
       const cardStyle = { border: '1px solid rgba(128,128,128,.25)', borderRadius: 12, padding: '12px 14px', marginBottom: 10 };
       const timeOf = (ms) => timeLabel(ms);
       const sessions = (data && data.sessions) || [];
-      const balance = overview && overview.balance && overview.balance.ok && Number.isFinite(Number(overview.balance.total)) ? fmtMoney(Number(overview.balance.total), currency, fxRate, overview.balance.currency) : '—';
+      const balanceNum = overview && overview.balance && overview.balance.ok && Number.isFinite(Number(overview.balance.total)) ? Number(overview.balance.total) : null;
+      const balance = balanceNum !== null ? fmtMoney(balanceNum, currency, fxRate, overview.balance.currency) : '—';
       const periodTotal = data && data.periodTotals && Number.isFinite(Number(data.periodTotals[period])) ? Number(data.periodTotals[period]) : (period === 'day' && data && Number.isFinite(Number(data.todayTotal)) ? Number(data.todayTotal) : null);
       const periodText = periodTotal === null ? '—' : fmtCost(periodTotal, currency, fxRate);
       const allText = data && Number.isFinite(Number(data.allTotal)) ? fmtCost(Number(data.allTotal), currency, fxRate) : '—';
-      const ringRange = autoRange(periodTotal || 0, prefs.totalInnerCap, prefs.totalInnerMin, 'inner');
+      const gaugeInnerMin = Number.isFinite(Number(prefs.gaugeInnerMin)) ? Number(prefs.gaugeInnerMin) : DEFAULT_PREFS.gaugeInnerMin;
+      const gaugeInnerCap = Number.isFinite(Number(prefs.gaugeInnerCap)) ? Number(prefs.gaugeInnerCap) : DEFAULT_PREFS.gaugeInnerCap;
+      const gaugeOuterMin = Number.isFinite(Number(prefs.gaugeOuterMin)) ? Number(prefs.gaugeOuterMin) : DEFAULT_PREFS.gaugeOuterMin;
+      const gaugeOuterCap = Number.isFinite(Number(prefs.gaugeOuterCap)) ? Number(prefs.gaugeOuterCap) : DEFAULT_PREFS.gaugeOuterCap;
+      const ringRange = autoRange(periodTotal || 0, gaugeInnerCap, gaugeInnerMin, 'inner');
       const ringFrac = periodTotal ? Math.max(0, periodTotal / ringRange) : 0;
-      const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, marginBottom: 10, background: 'rgba(128,128,128,.10)' } },
+      const balanceRange = autoRange(balanceNum || 0, gaugeOuterCap, gaugeOuterMin, 'outer');
+      const balanceFrac = balanceNum ? Math.max(0, balanceNum / balanceRange) : 0;
+      const balanceOver = balanceNum !== null && balanceNum > balanceRange + 1e-9;
+      const moneySym = moneySymbol(currency);
+      const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, background: 'rgba(128,128,128,.10)' } },
         [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setPeriod(id), style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: 'pointer', color: 'inherit', background: period === id ? 'rgba(128,128,128,.28)' : 'transparent' } }, label)));
+      const currencyTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, background: 'rgba(128,128,128,.10)' } },
+        [['CNY', '¥ 人民币'], ['USD', '$ 美元']].map(([id, label]) => h('button', { key: id, type: 'button', disabled: currencyBusy, onClick: () => changeCurrency(id), style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: currencyBusy ? 'default' : 'pointer', opacity: currencyBusy ? 0.6 : 1, color: 'inherit', background: currency === id ? 'rgba(128,128,128,.28)' : 'transparent' } }, label)));
+      const toolbar = h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 } }, periodTabs, currencyTabs);
 
-      const top = h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.75 } }, '只读统计：点击会话展开它的全部消息用量。这里不做设置；量程和显示方式在消息图标/总用量图标的设置里改。');
-      const ringCard = h('div', { style: { ...cardStyle, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto', padding: '8px 16px', marginBottom: 4 } },
-        h(Ring, { frac: ringFrac, text: periodText, label: '最近' + periodLabel(period), tone: ringFrac > 0.75 ? 'red' : 'usage', size: 'top' }));
+      const top = h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.75 } }, '只读统计：点击会话展开它的全部消息用量。大表盘是总用量图标的放大版（外圈 = 账号总余额，内圈 = 本周期全部会话用量），量程用表盘右上角的「设置」单独调整。');
+      const ringCard = h('div', { style: { ...cardStyle, position: 'relative', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto', padding: '16px 16px 10px', marginBottom: 4 } },
+        h('button', { type: 'button', onClick: () => setGaugeOpen(true), style: { position: 'absolute', top: 8, right: 8, border: '1px solid rgba(128,128,128,.35)', background: 'transparent', color: 'inherit', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer', opacity: 0.85 } }, '设置'),
+        h(DualGauge, { innerFrac: ringFrac, outerFrac: balanceFrac, innerRed: ringFrac > 0.75, outerToneName: balanceOver ? 'over' : 'normal', text: periodText, label: '最近' + periodLabel(period) }),
+        h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'center', fontSize: 11, opacity: 0.68, marginTop: 4 } },
+          h('span', null, '内圈量程 ' + moneySym + fmtRange(ringRange, currency, fxRate)),
+          h('span', null, '外圈量程 ' + moneySym + fmtRange(balanceRange, currency, fxRate))),
+        h('div', { style: { fontSize: 10.5, opacity: 0.55, marginTop: 2 } }, '外圈 = 账号总余额' + (balanceNum !== null ? ' ' + balance : '')));
       const cards = h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 4, alignItems: 'stretch' } },
         ringCard,
         h('div', { style: { ...cardStyle, flex: '1 1 180px' } },
@@ -705,10 +780,11 @@ window.__ModuleLoader__.load({
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 820 } },
         h('style', null, CSS),
-        top, periodTabs, cards,
+        top, toolbar, cards,
         loading ? h('div', { style: { fontSize: 12, opacity: 0.6 } }, '正在加载会话用量…') : null,
         error ? h('div', { style: { fontSize: 12, color: '#f2545b' } }, '加载失败：' + error) : null,
-        rows);
+        rows,
+        gaugeOpen ? (ReactDOM && typeof ReactDOM.createPortal === 'function' ? ReactDOM.createPortal(h(GaugeSettings, { prefs, onClose: () => setGaugeOpen(false) }), document.body) : h(GaugeSettings, { prefs, onClose: () => setGaugeOpen(false) })) : null);
     }
 
     function hypotheticalCosts(detail) {
@@ -876,6 +952,61 @@ window.__ModuleLoader__.load({
           tab === 'history' && isTotal ? historyPane : detailPane));
     }
 
+    function GaugeSettings({ prefs, onClose }) {
+      const base = prefs || DEFAULT_PREFS;
+      const [innerMinVal, setInnerMinVal] = useState(String(base.gaugeInnerMin ?? DEFAULT_PREFS.gaugeInnerMin));
+      const [innerCapVal, setInnerCapVal] = useState(String(base.gaugeInnerCap ?? DEFAULT_PREFS.gaugeInnerCap));
+      const [outerMinVal, setOuterMinVal] = useState(String(base.gaugeOuterMin ?? DEFAULT_PREFS.gaugeOuterMin));
+      const [outerCapVal, setOuterCapVal] = useState(String(base.gaugeOuterCap ?? DEFAULT_PREFS.gaugeOuterCap));
+      const [busy, setBusy] = useState(false);
+      const [note, setNote] = useState('');
+      useEffect(() => {
+        setInnerMinVal(String(base.gaugeInnerMin ?? DEFAULT_PREFS.gaugeInnerMin));
+        setInnerCapVal(String(base.gaugeInnerCap ?? DEFAULT_PREFS.gaugeInnerCap));
+        setOuterMinVal(String(base.gaugeOuterMin ?? DEFAULT_PREFS.gaugeOuterMin));
+        setOuterCapVal(String(base.gaugeOuterCap ?? DEFAULT_PREFS.gaugeOuterCap));
+      }, [base.gaugeInnerMin, base.gaugeInnerCap, base.gaugeOuterMin, base.gaugeOuterCap]);
+      async function save() {
+        const inner = parseRingRange(innerMinVal, innerCapVal, '内圈', 'inner');
+        if (inner.error) { setNote(inner.error); return; }
+        const outer = parseRingRange(outerMinVal, outerCapVal, '外圈', 'outer');
+        if (outer.error) { setNote(outer.error); return; }
+        setBusy(true); setNote('');
+        try {
+          await savePrefs('', { ...base, gaugeInnerMin: inner.min, gaugeInnerCap: inner.cap, gaugeOuterMin: outer.min, gaugeOuterCap: outer.cap }, 'global', 'gauge');
+          onClose();
+        } catch (err) { setNote('保存失败：' + String((err && err.message) || err)); }
+        finally { setBusy(false); }
+      }
+      return h('div', { className: 'uc-overlay uc-overlay-topright', onClick: onClose },
+        h('style', null, CSS),
+        h('div', { className: 'uc-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': '总量表设置', onClick: (e) => e.stopPropagation() },
+          h('div', { className: 'uc-head', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 } },
+            h('div', null,
+              h('div', { className: 'uc-title' }, '总量表设置'),
+              h('div', { className: 'uc-sub' }, '用量页大表盘（总用量图标放大版）的量程')),
+            h('button', { type: 'button', className: 'uc-close', onClick: onClose, 'aria-label': '关闭', style: { marginLeft: 'auto' } }, '×')),
+          h('div', { className: 'uc-hint', style: { marginTop: 0 } }, '大表盘：内圈 = 一日/一周/一月全部会话合计用量，外圈 = 账号总余额。内圈最大量程默认 100，可继续调大。'),
+          h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '内圈'),
+            h('span', { className: 'uc-lbl' }, '最小值'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 0.25, value: innerMinVal, onChange: (e) => setInnerMinVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '最大值'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 'any', value: innerCapVal, onChange: (e) => setInnerCapVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '元')),
+          h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '外圈'),
+            h('span', { className: 'uc-lbl' }, '最小值'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 5, value: outerMinVal, onChange: (e) => setOuterMinVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '最大值'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 'any', value: outerCapVal, onChange: (e) => setOuterCapVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '元')),
+          h('div', { className: 'uc-hint' }, note || '内圈最小值 0.25 / 0.5 / 1、2、3…；外圈最小值 1、5、10、15…；最大值需不小于最小值，无上限；输入按人民币。'),
+          h('div', { className: 'uc-settings-actions' },
+            h('button', { type: 'button', className: 'uc-save', onClick: onClose }, '取消'),
+            h('button', { type: 'button', className: 'uc-save', disabled: busy, onClick: save }, busy ? '保存中…' : '保存'))));
+    }
+
     function IconSettings({ kind, prefs, sessionId, values, currency, fxRate, onClose }) {
       const isTotal = kind === 'total';
       const base = prefs || DEFAULT_PREFS;
@@ -904,21 +1035,10 @@ window.__ModuleLoader__.load({
         setAmountMode(baseAmount);
         setPeriod(base.period);
       }, [isTotal, baseInnerMin, baseInnerCap, baseOuterMin, baseOuterCap, baseLabel, baseAmount, base.period]);
-      function parseRange(minText, capText, label, ring) {
-        const minValue = ring === 'outer' ? outerMinimum(minText) : innerMinimum(minText);
-        if (minValue === undefined) {
-          return { error: label + (ring === 'outer' ? '最小值需要是 1、5、10、15…（5 元一档）' : '最小值需要是 0.25、0.5 或 ≥1 的整数') };
-        }
-        const capValue = Number(capText);
-        if (!Number.isFinite(capValue) || capValue < minValue) {
-          return { error: label + '最大值需要不小于最小值（无上限）' };
-        }
-        return { min: minValue, cap: capValue };
-      }
       function buildSettings(currencyValue) {
-        const inner = parseRange(innerMinVal, innerCapVal, '内圈', 'inner');
+        const inner = parseRingRange(innerMinVal, innerCapVal, '内圈', 'inner');
         if (inner.error) return inner;
-        const outer = parseRange(outerMinVal, outerCapVal, '外圈', 'outer');
+        const outer = parseRingRange(outerMinVal, outerCapVal, '外圈', 'outer');
         if (outer.error) return outer;
         const settings = { ...base, currency: currencyValue };
         if (isTotal) {

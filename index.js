@@ -49,11 +49,14 @@ const DEFAULT_PREFS = {
   totalInnerMin: 0.25, totalInnerCap: 5,
   totalOuterMin: 1, totalOuterCap: 100,
   totalLabelMode: 'range', totalAmountMode: 'usage',
+  gaugeInnerMin: 0.25, gaugeInnerCap: 100,
+  gaugeOuterMin: 1, gaugeOuterCap: 100,
   period: 'day', currency: 'CNY',
 };
 const KIND_FIELDS = {
   message: ['messageInnerMin', 'messageInnerCap', 'messageOuterMin', 'messageOuterCap', 'messageLabelMode', 'messageAmountMode'],
   total: ['totalInnerMin', 'totalInnerCap', 'totalOuterMin', 'totalOuterCap', 'totalLabelMode', 'totalAmountMode', 'period'],
+  gauge: ['gaugeInnerMin', 'gaugeInnerCap', 'gaugeOuterMin', 'gaugeOuterCap'],
 };
 const LABEL_MODES = new Set(['range', 'value', 'snapshot', 'combo']);
 const AMOUNT_MODES = new Set([
@@ -83,8 +86,8 @@ function outerMinimum(v) {
 function normalizePrefs(raw, base) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const b = base && typeof base === 'object' ? base : DEFAULT_PREFS;
-  // 四个圈的最小/最大量程各自独立。旧版 messageMin/messageCap/totalMin/totalCap 不再使用；
-  // 新字段缺失时用基线或默认值补全（0.25/5、1/100），确保界面上总有预填值。
+  // 四个图标圈 + 用量页大表盘的最小/最大量程各自独立。旧版 messageMin/messageCap/totalMin/totalCap 不再使用；
+  // 新字段缺失时用基线或默认值补全（0.25/5、1/100；大表盘内圈默认 100），确保界面上总有预填值。
   const range = (minKey, capKey, ring, defMin, defCap) => {
     const readMin = ring === 'outer' ? outerMinimum : innerMinimum;
     const min = readMin(src[minKey]) ?? readMin(b[minKey]) ?? defMin;
@@ -98,6 +101,8 @@ function normalizePrefs(raw, base) {
   const messageOuter = range('messageOuterMin', 'messageOuterCap', 'outer', 1, 100);
   const totalInner = range('totalInnerMin', 'totalInnerCap', 'inner', 0.25, 5);
   const totalOuter = range('totalOuterMin', 'totalOuterCap', 'outer', 1, 100);
+  const gaugeInner = range('gaugeInnerMin', 'gaugeInnerCap', 'inner', 0.25, 100);
+  const gaugeOuter = range('gaugeOuterMin', 'gaugeOuterCap', 'outer', 1, 100);
   const legacyLabel = LABEL_MODES.has(src.labelMode) ? src.labelMode : undefined;
   const legacyAmount = AMOUNT_MODES.has(src.amountMode) ? src.amountMode : undefined;
   const label = (key) => LABEL_MODES.has(src[key]) ? src[key] : (legacyLabel || b[key]);
@@ -109,6 +114,8 @@ function normalizePrefs(raw, base) {
     totalInnerMin: totalInner.min, totalInnerCap: totalInner.cap,
     totalOuterMin: totalOuter.min, totalOuterCap: totalOuter.cap,
     totalLabelMode: label('totalLabelMode'), totalAmountMode: amount('totalAmountMode'),
+    gaugeInnerMin: gaugeInner.min, gaugeInnerCap: gaugeInner.cap,
+    gaugeOuterMin: gaugeOuter.min, gaugeOuterCap: gaugeOuter.cap,
     period: src.period === 'month' ? 'month' : src.period === 'week' ? 'week' : src.period === 'day' ? 'day' : b.period,
     currency: src.currency === 'USD' ? 'USD' : src.currency === 'CNY' ? 'CNY' : (b.currency || 'CNY'),
   };
@@ -435,7 +442,7 @@ export function apply(ctx) {
         const scope = body.scope === 'all' ? 'all' : body.scope === 'global' ? 'global' : 'session';
         const file = loadPrefsFile();
         if (sessionId && !file.knownSessions.includes(sessionId)) file.knownSessions.push(sessionId);
-        const kind = body.kind === 'message' || body.kind === 'total' ? body.kind : '';
+        const kind = body.kind === 'message' || body.kind === 'total' || body.kind === 'gauge' ? body.kind : '';
         if (body.settings && (body.settings.currency === 'USD' || body.settings.currency === 'CNY')) {
           file.global.currency = body.settings.currency;
         }
