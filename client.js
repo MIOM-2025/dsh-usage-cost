@@ -362,11 +362,11 @@ window.__ModuleLoader__.load({
           h('circle', { cx: 60, cy: 60, r: 52, fill: 'none', stroke: tone.track, strokeWidth: 3 }),
           h('circle', { className: 'uc-rp', cx: 60, cy: 60, r: 52, fill: 'none', stroke: tone.main, strokeWidth: 3, strokeLinecap: 'round', strokeDasharray: outerDash + ' ' + Math.max(0, C_OUT - outerDash), transform: 'rotate(-90 60 60)', style: { filter: 'drop-shadow(0 0 3px ' + tone.glow + ')' } }),
           h('circle', { cx: 60, cy: 60, r: 38, fill: 'none', stroke: innerTrack, strokeWidth: 2.4 }),
-          h('circle', { className: 'uc-rp', cx: 60, cy: 60, r: 38, fill: 'none', stroke: innerColor, strokeWidth: 2.4, strokeLinecap: 'round', strokeDasharray: innerDash + ' ' + Math.max(0, C_IN - innerDash), transform: 'rotate(-90 60 60)', style: { filter: 'drop-shadow(0 0 3px ' + innerGlow + ')' } })),
+          h('circle', { className: 'uc-rp', cx: 60, cy: 60, r: 38, fill: 'none', stroke: innerColor, strokeWidth: 2.4, strokeLinecap: 'round', strokeDasharray: innerDash + ' ' + Math.max(0, C_IN - innerDash), transform: 'rotate(-90 60 60)', style: { filter: 'drop-shadow(0 0 3px ' + innerGlow + ')' } }),
+          periodTag ? h('text', { className: 'uc-period-tag', x: 20, y: 106, fontSize: 6, fontWeight: 500, textAnchor: 'start', fill: dark ? '#9aa0a6' : '#6f7278', stroke: dark ? '#000' : '#fff', strokeWidth: 0.9, strokeLinejoin: 'round', paintOrder: 'stroke', style: { fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif' } }, periodTag) : null),
         h('div', { style: { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', pointerEvents: 'none', gap: 2 } },
           h('div', { className: 'uc-dual-num' }, text),
-          label ? h('div', { className: 'uc-dual-label' }, label) : null),
-        periodTag ? h('div', { style: { position: 'absolute', left: 22, bottom: 16, fontSize: 13, lineHeight: 1, fontWeight: 500, color: dark ? '#9aa0a6' : '#6f7278', WebkitTextStroke: '2px ' + (dark ? '#000' : '#fff'), pointerEvents: 'none' } }, periodTag) : null);
+          label ? h('div', { className: 'uc-dual-label' }, label) : null));
     }
 
     function inPeriod(timeMs, period) {
@@ -382,6 +382,18 @@ window.__ModuleLoader__.load({
     }
     function periodTagChar(period) {
       return period === 'all' ? '全' : period === 'week' ? '周' : period === 'month' ? '月' : '日';
+    }
+    const DASHBOARD_PERIOD_KEY = 'dsh-usage-cost:dashboard-period';
+    function validPeriodValue(v) { return v === 'all' || v === 'day' || v === 'week' || v === 'month'; }
+    function readDashboardPeriod() {
+      try {
+        if (typeof localStorage === 'undefined') return null;
+        const p = localStorage.getItem(DASHBOARD_PERIOD_KEY);
+        return validPeriodValue(p) ? p : null;
+      } catch (err) { return null; }
+    }
+    function writeDashboardPeriod(v) {
+      try { if (typeof localStorage !== 'undefined' && validPeriodValue(v)) localStorage.setItem(DASHBOARD_PERIOD_KEY, v); } catch (err) {}
     }
 
     const sessionSpendCache = new WeakMap();
@@ -555,7 +567,8 @@ window.__ModuleLoader__.load({
 
     function CoinIcon({ outerFrac, innerFrac, outerToneName, innerLabel, outerLabel, currency, dark = true, periodTag }) {
       const maxW = Math.max(labelUnits(innerLabel), labelUnits(outerLabel));
-      const xMin = 3.5 - maxW - 0.6;
+      const periodW = periodTag ? 7.6 : 0;
+      const xMin = Math.min(3.5 - maxW - 0.6, 3.5 - periodW - 0.6);
       const xMax = 19.5 + maxW + 0.6;
       const vbW = xMax - xMin;
       const pxW = (vbW * 20 / 24).toFixed(2);
@@ -582,8 +595,8 @@ window.__ModuleLoader__.load({
           h('polyline', { points: '23.6,16.0 23.6,13.4 21.95,12.0', fill: 'none', stroke: tone.main, strokeWidth: 0.8, strokeLinecap: 'round', strokeLinejoin: 'round' }),
           h('text', { x: 19.5, y: 21.8, fontSize: 8, fontWeight: 400, textAnchor: 'start', fill: tone.main, stroke: labelStroke, strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, outerLabel),
           h('text', { x: 3.5, y: 7.5, fontSize: 8, fontWeight: 400, textAnchor: 'end', fill: innerColor, stroke: labelStroke, strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, innerLabel),
-        ),
-        periodTag ? h('span', { style: { position: 'absolute', left: 0, bottom: -1, fontSize: 8, lineHeight: 1, fontWeight: 400, whiteSpace: 'nowrap', color: dark ? '#9aa0a6' : '#6f7278', WebkitTextStroke: '1.2px ' + (dark ? '#000' : '#fff'), pointerEvents: 'none' } }, periodTag) : null);
+          periodTag ? h('text', { className: 'uc-period-tag', x: 3.3, y: 21.9, fontSize: 7, fontWeight: 400, textAnchor: 'end', fill: dark ? '#9aa0a6' : '#6f7278', stroke: labelStroke, strokeWidth: 1.2, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, periodTag) : null,
+        ));
     }
 
     const RING_TONES = {
@@ -680,7 +693,11 @@ window.__ModuleLoader__.load({
       const [details, setDetails] = useState({});
       const [detailError, setDetailError] = useState('');
       const [detailLoading, setDetailLoading] = useState('');
-      const [period, setPeriod] = useState(() => (prefs && prefs.period) || 'day');
+      const [period, setPeriod] = useState(() => {
+        const stored = readDashboardPeriod();
+        if (stored) return stored;
+        return prefs && validPeriodValue(prefs.period) ? prefs.period : 'all';
+      });
       const periodTouched = useRef(false);
       const [currencyBusy, setCurrencyBusy] = useState(false);
       const [gaugeOpen, setGaugeOpen] = useState(false);
@@ -697,8 +714,9 @@ window.__ModuleLoader__.load({
       useEffect(() => { fetchPrefs('', true).catch(() => {}); }, []);
       useEffect(() => {
         if (!prefsResp || periodTouched.current) return;
-        const p = prefs && (prefs.period === 'all' || prefs.period === 'day' || prefs.period === 'week' || prefs.period === 'month') ? prefs.period : 'day';
-        setPeriod(p);
+        const stored = readDashboardPeriod();
+        if (stored) { setPeriod(stored); return; }
+        setPeriod(prefs && validPeriodValue(prefs.period) ? prefs.period : 'all');
       }, [prefsResp]);
       async function changeCurrency(next) {
         if (currencyBusy || next === currency) return;
@@ -1251,6 +1269,9 @@ window.__ModuleLoader__.load({
         }
       }, [totalMode, sessionId, messageId, messageTime, messageCost, totalUsage, st.balanceKnown, st.balance, prefs.period]);
 
+      useEffect(() => {
+        if (totalMode) writeDashboardPeriod(prefs.period);
+      }, [totalMode, prefs.period]);
       useEffect(() => {
         if (!open && !settingsOpen) return;
         fetchOverview(true);
