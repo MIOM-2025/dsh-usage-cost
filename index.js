@@ -665,6 +665,51 @@ export function apply(ctx) {
     }
   }
 
+  // 仅在用户切换到一日/一周/一月时，才精确读取全部会话；默认“全部”走快速列表接口。
+  const allPeriodCache = { at: 0, promise: null, data: null };
+  async function loadAllPeriodTotals() {
+    if (!sessionQuery) throw new Error('sessionQuery unavailable');
+    if (allPeriodCache.data && Date.now() - allPeriodCache.at < 30_000) return allPeriodCache.data;
+    if (allPeriodCache.promise) return allPeriodCache.promise;
+    allPeriodCache.promise = (async () => {
+      const records = (await sessionQuery.listSessions()).filter((r) => r.header);
+      const totals = { day: 0, week: 0, month: 0 };
+      const now = Date.now();
+      let index = 0;
+      const concurrency = 6;
+      async function worker() {
+        while (true) {
+          const i = index++;
+          if (i >= records.length) return;
+          try {
+            const usage = await readSessionUsage(records[i]);
+            if (!usage) continue;
+            for (const m of usage.messages) {
+              const t = Number(m.time) || 0;
+              if (!t || t > now + 60_000) continue;
+              const age = now - t;
+              if (age <= 30 * 24 * 3600 * 1000) totals.month += m.cost;
+              if (age <= 7 * 24 * 3600 * 1000) totals.week += m.cost;
+              if (age <= 24 * 3600 * 1000) totals.day += m.cost;
+            }
+          } catch (err) {}
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(concurrency, records.length) }, () => worker()));
+      return totals;
+    })();
+    try {
+      const data = await allPeriodCache.promise;
+      allPeriodCache.promise = null;
+      allPeriodCache.at = Date.now();
+      allPeriodCache.data = data;
+      return data;
+    } catch (err) {
+      allPeriodCache.promise = null;
+      throw err;
+    }
+  }
+
   ctx.effect(() => webServer.register({
     kind: 'exact', path: '/dsh-usage-cost/usage',
     handler: async (req, res) => {
@@ -679,6 +724,12 @@ export function apply(ctx) {
           const session = record ? await readSessionUsage(record) : null;
           if (!session) { sendJson(res, 404, { ok: false, error: '会话不存在或没有用量' }); return; }
           sendJson(res, 200, { ok: true, session: { id: session.id, title: session.title, messages: session.messages } });
+          return;
+        }
+        const period = url.searchParams.get('period');
+        if (period === 'day' || period === 'week' || period === 'month') {
+          const totals = await loadAllPeriodTotals();
+          sendJson(res, 200, { ok: true, period, total: totals[period], periodTotals: totals });
           return;
         }
         sendJson(res, 200, { ok: true, ...(await loadAllSessionUsage(false)) });
