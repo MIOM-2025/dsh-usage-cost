@@ -842,7 +842,7 @@ window.__ModuleLoader__.load({
       const [fullLoading, setFullLoading] = useState(false);
       const isTotal = kind === 'total';
       useEffect(() => {
-        if (!isTotal || !sessionId) return undefined;
+        if (!sessionId) return undefined;
         let alive = true;
         setFullLoading(true);
         fetch('/dsh-usage-cost/usage?session=' + encodeURIComponent(sessionId), { cache: 'no-store' })
@@ -851,7 +851,7 @@ window.__ModuleLoader__.load({
           .catch(() => {})
           .finally(() => { if (alive) setFullLoading(false); });
         return () => { alive = false; };
-      }, [isTotal, sessionId]);
+      }, [sessionId]);
       const nodeKeyById = new Map((allRows || []).map((row) => [row.messageId, row.nodeKey]));
       const historyRows = fullRows ? fullRows.map((row) => ({ ...row, nodeKey: row.nodeKey || nodeKeyById.get(row.messageId) || null })) : allRows;
       const allViewRows = fullRows || allRows;
@@ -893,7 +893,7 @@ window.__ModuleLoader__.load({
         } catch (err) {}
       }
       const effectivePeriodRows = isTotal ? allViewRows.filter((row) => inPeriod(row.time, viewPeriod)) : periodRows;
-      const effectiveSessionTotal = isTotal ? allViewRows.reduce((sum, row) => sum + row.cost, 0) : sessionTotal;
+      const effectiveSessionTotal = allViewRows.reduce((sum, row) => sum + row.cost, 0);
       const viewCost = isTotal ? effectivePeriodRows.reduce((sum, row) => sum + row.cost, 0) : cost;
       const innerCap = isTotal ? prefs.totalInnerCap : prefs.messageInnerCap;
       const innerMin = isTotal ? prefs.totalInnerMin : prefs.messageInnerMin;
@@ -1198,7 +1198,7 @@ window.__ModuleLoader__.load({
     }
     const SNAPSHOT_EPOCH = snapshotEpoch();
 
-    function MoneyButton({ kind, detail, useChat, sessionId, currentModel, messageId, messageTime }) {
+    function MoneyButton({ kind, detail, useChat, sessionId, currentModel, messageId, messageTime, summary }) {
       const [open, setOpen] = useState(false);
       const [settingsOpen, setSettingsOpen] = useState(false);
       const dark = useDarkTheme();
@@ -1245,9 +1245,13 @@ window.__ModuleLoader__.load({
       });
       const stepCost = detail ? detail.cost : 0;
       const messageCost = totalMode ? 0 : (turnUsage > 0 ? turnUsage : stepCost);
-      const sessionTotal = usageRows.reduce((sum, row) => sum + row.cost, 0);
-      // 「下面总用量」按总用量图标的周期设置（全部 / 一日 / 一周 / 一月）从官方 usage 汇总。
-      const totalUsage = chatHook((snapshot) => sessionSpendInPeriod(snapshot, prefs.period, currentModel));
+      const sessionTotalFromRows = usageRows.reduce((sum, row) => sum + row.cost, 0);
+      const summaryPeriods = summary && summary.periodTotals && typeof summary.periodTotals === 'object' ? summary.periodTotals : null;
+      const sessionTotal = summaryPeriods && Number.isFinite(Number(summaryPeriods.all)) ? Number(summaryPeriods.all) : sessionTotalFromRows;
+      // 「下面总用量」优先用服务端完整官方会话记录（界面 useChat 只包含已加载的一部分消息）。
+      const snapshotPeriodUsage = chatHook((snapshot) => sessionSpendInPeriod(snapshot, prefs.period, currentModel));
+      const serverPeriodUsage = summaryPeriods && Number.isFinite(Number(summaryPeriods[prefs.period])) ? Number(summaryPeriods[prefs.period]) : null;
+      const totalUsage = serverPeriodUsage !== null ? serverPeriodUsage : snapshotPeriodUsage;
       const [messageSnapshot, setMessageSnapshot] = useState(null);
 
       useEffect(() => {
@@ -1345,12 +1349,47 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null, button, dialog && (canPortal ? ReactDOM.createPortal(dialog, document.body) : dialog));
     }
 
+    const sessionSummaryCache = new Map();
+    function fetchSessionSummary(sessionId) {
+      const key = sessionId || '';
+      if (!key) return Promise.resolve(null);
+      const prev = sessionSummaryCache.get(key);
+      if (prev && prev.data && Date.now() - prev.at < 5000) return Promise.resolve(prev.data);
+      if (prev && prev.promise) return prev.promise;
+      const promise = fetch('/dsh-usage-cost/session-summary?session=' + encodeURIComponent(key), { cache: 'no-store' })
+        .then((r) => r.json().catch(() => ({ ok: false })))
+        .then((d) => {
+          if (d && d.ok) sessionSummaryCache.set(key, { data: d, at: Date.now(), promise: null });
+          else { const cur = sessionSummaryCache.get(key); if (cur) cur.promise = null; }
+          return d;
+        })
+        .catch(() => { const cur = sessionSummaryCache.get(key); if (cur) cur.promise = null; return null; });
+      sessionSummaryCache.set(key, { ...(prev || {}), promise });
+      return promise;
+    }
+
     function UsageCostPill({ useProjection, useChat, sessionId }) {
       const usage = useProjection('tokenUsage');
       const sel = useProjection('modelSelection');
       const currentModel = sel && ((sel.next && sel.next.model) || (sel.lastUsed && sel.lastUsed.model)) || undefined;
       const detail = usage ? detailOf(usage, Date.now(), currentModel) : null;
-      return h(MoneyButton, { kind: 'total', detail, useChat, sessionId, currentModel });
+      const usageKey = usage ? [usage.uncachedInputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, usage.outputTokens, usage.inputTokens, usage.reasoningTokens].map((v) => Number(v) || 0).join(':') : '';
+      const [summary, setSummary] = useState(null);
+      useEffect(() => {
+        if (!sessionId) { setSummary(null); return undefined; }
+        let alive = true;
+        let timer = null;
+        const cached = sessionSummaryCache.get(sessionId);
+        setSummary(cached && cached.data ? cached.data : null);
+        const refresh = () => fetchSessionSummary(sessionId).then((d) => { if (alive && d && d.ok) setSummary(d); });
+        if (cached && cached.at && Date.now() - cached.at < 5000) {
+          timer = setTimeout(refresh, Math.max(250, 5000 - (Date.now() - cached.at)));
+        } else {
+          refresh();
+        }
+        return () => { alive = false; if (timer) clearTimeout(timer); };
+      }, [sessionId, usageKey]);
+      return h(MoneyButton, { kind: 'total', detail, useChat, sessionId, currentModel, summary });
     }
 
     function AssistantMessageCost({ messageId, useChat, useProjection, sessionId }) {

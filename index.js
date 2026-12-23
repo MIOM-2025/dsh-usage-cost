@@ -663,4 +663,40 @@ export function apply(ctx) {
     },
   }));
 
+  ctx.effect(() => webServer.register({
+    kind: 'exact', path: '/dsh-usage-cost/session-summary',
+    handler: async (req, res) => {
+      try {
+        if (!guard(req, res)) return;
+        if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+        if (!sessionQuery) { sendJson(res, 503, { ok: false, error: '会话查询服务不可用' }); return; }
+        const url = new URL(req.url || '/', 'http://localhost');
+        const id = url.searchParams.get('session');
+        if (!id) { sendJson(res, 400, { ok: false, error: 'session required' }); return; }
+        const record = (await sessionQuery.listSessions()).find((r) => r.header && r.header.id === id);
+        const session = record ? await readSessionUsage(record) : null;
+        if (!session) { sendJson(res, 404, { ok: false, error: '会话不存在或没有用量' }); return; }
+        let allCost = 0;
+        let tokens = 0;
+        const dayTotals = new Map();
+        for (const m of session.messages) {
+          allCost += m.cost;
+          tokens += m.tokens;
+          const dayKey = usageDateKey(m.time);
+          dayTotals.set(dayKey, (dayTotals.get(dayKey) || 0) + m.cost);
+        }
+        const dayKeyAt = (offset) => usageDateKey(Date.now() - offset * 24 * 3600 * 1000);
+        const sumDays = (n) => {
+          let total = 0;
+          for (let i = 0; i < n; i++) total += dayTotals.get(dayKeyAt(i)) || 0;
+          return total;
+        };
+        const periodTotals = { all: allCost, day: sumDays(1), week: sumDays(7), month: sumDays(30) };
+        sendJson(res, 200, { ok: true, sessionId: id, title: session.title, messageCount: session.messages.length, tokens, periodTotals });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
+      }
+    },
+  }));
+
 }
