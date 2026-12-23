@@ -357,9 +357,9 @@ window.__ModuleLoader__.load({
       const tone = palette[outerToneName] || palette.normal;
       const labelStroke = dark ? '#000' : '#fff';
       const labelStyle = { fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif' };
-      const innerColor = innerRed ? '#f2545b' : '#8fc7ff';
-      const innerTrack = innerRed ? 'rgba(242,84,91,.20)' : 'rgba(143,199,255,.18)';
-      const innerGlow = innerRed ? 'rgba(242,84,91,.42)' : 'rgba(120,190,255,.42)';
+      const innerColor = innerRed ? (dark ? '#f2545b' : '#dc2626') : (dark ? '#8fc7ff' : '#2563eb');
+      const innerTrack = innerRed ? (dark ? 'rgba(242,84,91,.20)' : 'rgba(220,38,38,.20)') : (dark ? 'rgba(143,199,255,.18)' : 'rgba(37,99,235,.22)');
+      const innerGlow = innerRed ? (dark ? 'rgba(242,84,91,.42)' : 'rgba(220,38,38,.30)') : (dark ? 'rgba(120,190,255,.42)' : 'rgba(37,99,235,.32)');
       const C_OUT = 2 * Math.PI * 58;
       const C_IN = 2 * Math.PI * 41.2;
       const outerDash = (outerToneName === 'over' ? 0 : clamp01(outerFrac) * C_OUT);
@@ -370,15 +370,15 @@ window.__ModuleLoader__.load({
           h('circle', { className: 'uc-rp', cx: 100, cy: 100, r: 58, fill: 'none', stroke: tone.main, strokeWidth: 8.1, strokeLinecap: 'round', strokeDasharray: outerDash + ' ' + Math.max(0, C_OUT - outerDash), transform: 'rotate(-90 100 100)', style: { filter: 'drop-shadow(0 0 4px ' + tone.glow + ')', opacity: outerToneName !== 'over' && outerDash > 0.0001 ? 1 : 0 } }),
           h('circle', { cx: 100, cy: 100, r: 41.2, fill: 'none', stroke: innerTrack, strokeWidth: 6.9 }),
           h('circle', { className: 'uc-rp', cx: 100, cy: 100, r: 41.2, fill: 'none', stroke: innerColor, strokeWidth: 8.1, strokeLinecap: 'round', strokeDasharray: innerDash + ' ' + Math.max(0, C_IN - innerDash), transform: 'rotate(-90 100 100)', style: { filter: 'drop-shadow(0 0 4px ' + innerGlow + ')', opacity: innerDash > 0.0001 ? 1 : 0 } }),
-          h('polyline', { points: '86,20 76,20 66,48', fill: 'none', stroke: innerColor, strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' }),
-          h('polyline', { points: '126,160 126,148 140,146', fill: 'none', stroke: tone.main, strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('polyline', { points: '86,20 72,20 64,12', fill: 'none', stroke: innerColor, strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('polyline', { points: '126,180 126,188 134,196', fill: 'none', stroke: tone.main, strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' }),
           h('g', { transform: 'translate(100 100) scale(4.365) translate(-10 -10)' },
             String(currency || 'CNY').toUpperCase() === 'USD'
               ? h('text', { x: 10, y: 14.6, fontSize: 12, fontWeight: 700, textAnchor: 'middle', fill: tone.main, stroke: 'none', style: Object.assign({}, labelStyle, { filter: 'drop-shadow(0 0 2px ' + tone.glow + ')' }) }, '$')
               : h('path', { d: 'M7.4 6.1 L10 10.5 M12.6 6.1 L10 10.5 M10 10.5 V15 M7.4 10.5 H12.6 M7.4 12.8 H12.6', fill: 'none', stroke: tone.main, strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 2px ' + tone.glow + ')' } })),
           innerLabel ? h('text', { x: 86, y: 36, fontSize: 12, fontWeight: 600, textAnchor: 'end', fill: innerColor, stroke: labelStroke, strokeWidth: 1.4, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, innerLabel) : null,
           outerLabel ? h('text', { x: 114, y: 174, fontSize: 12, fontWeight: 600, textAnchor: 'start', fill: tone.main, stroke: labelStroke, strokeWidth: 1.4, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, outerLabel) : null,
-          periodTag ? h('text', { className: 'uc-period-tag', x: 18, y: 174, fontSize: 11, fontWeight: 500, textAnchor: 'start', fill: dark ? '#9aa0a6' : '#6f7278', stroke: labelStroke, strokeWidth: 1.2, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, periodTag) : null
+          periodTag ? h('text', { className: 'uc-period-tag', x: 18, y: 174, fontSize: 11, fontWeight: 500, textAnchor: 'start', fill: dark ? '#9aa0a6' : '#4b5563', stroke: labelStroke, strokeWidth: 1.2, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, periodTag) : null
         ));
     }
 
@@ -537,7 +537,7 @@ window.__ModuleLoader__.load({
     // Light theme: swap only the neutral white ring to black and use a dark
     // track; orange/red/blue accents keep the exact dark-theme colors.
     const LIGHT_TONES = {
-      normal: { main: '#111111', track: 'rgba(0,0,0,.22)', text: 'inherit', ring: 'neutral', glow: 'rgba(0,0,0,.16)' },
+      normal: { main: '#111111', track: 'rgba(0,0,0,.28)', text: 'inherit', ring: 'neutral', glow: 'rgba(0,0,0,.22)' },
       orange: TONES.orange,
       red: TONES.red,
       over: TONES.over,
@@ -616,9 +616,9 @@ window.__ModuleLoader__.load({
       const pxW = (vbW * 20 / 24).toFixed(2);
       const palette = dark ? TONES : LIGHT_TONES;
       const tone = palette[outerToneName] || palette.normal;
-      const innerColor = innerFrac > 0.75 ? '#f2545b' : '#8fc7ff';
-      const innerTrack = innerFrac > 0.75 ? 'rgba(242,84,91,.20)' : 'rgba(143,199,255,.18)';
-      const innerGlow = innerFrac > 0.75 ? 'rgba(242,84,91,.42)' : 'rgba(120,190,255,.42)';
+      const innerColor = innerFrac > 0.75 ? (dark ? '#f2545b' : '#dc2626') : (dark ? '#8fc7ff' : '#2563eb');
+      const innerTrack = innerFrac > 0.75 ? (dark ? 'rgba(242,84,91,.20)' : 'rgba(220,38,38,.20)') : (dark ? 'rgba(143,199,255,.18)' : 'rgba(37,99,235,.22)');
+      const innerGlow = innerFrac > 0.75 ? (dark ? 'rgba(242,84,91,.42)' : 'rgba(220,38,38,.30)') : (dark ? 'rgba(120,190,255,.42)' : 'rgba(37,99,235,.32)');
       const labelStroke = dark ? '#000' : '#fff';
       const oDash = clamp01(outerFrac) * C_OUTER;
       const iDash = clamp01(innerFrac) * C_INNER;
@@ -637,7 +637,7 @@ window.__ModuleLoader__.load({
           h('polyline', { points: '23.6,16.0 23.6,13.4 21.95,12.0', fill: 'none', stroke: tone.main, strokeWidth: 0.8, strokeLinecap: 'round', strokeLinejoin: 'round' }),
           h('text', { x: 19.5, y: 21.8, fontSize: 8, fontWeight: 400, textAnchor: 'start', fill: tone.main, stroke: labelStroke, strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, outerLabel),
           h('text', { x: 3.5, y: 7.5, fontSize: 8, fontWeight: 400, textAnchor: 'end', fill: innerColor, stroke: labelStroke, strokeWidth: 1.6, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, innerLabel),
-          periodTag ? h('text', { className: 'uc-period-tag', x: 3.3, y: 21.9, fontSize: 7, fontWeight: 400, textAnchor: 'end', fill: dark ? '#9aa0a6' : '#6f7278', stroke: labelStroke, strokeWidth: 1.2, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, periodTag) : null,
+          periodTag ? h('text', { className: 'uc-period-tag', x: 3.3, y: 21.9, fontSize: 7, fontWeight: 400, textAnchor: 'end', fill: dark ? '#9aa0a6' : '#4b5563', stroke: labelStroke, strokeWidth: 1.2, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, periodTag) : null,
         ));
     }
 
