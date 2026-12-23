@@ -357,40 +357,40 @@ window.__ModuleLoader__.load({
       const tone = palette[outerToneName] || palette.normal;
       const labelStroke = dark ? '#000' : '#fff';
       const labelStyle = { fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif' };
-      const outerColors = dark ? ['#5eead4', '#60a5fa', '#c084fc'] : ['#0d9488', '#2563eb', '#7c3aed'];
-      const innerColors = dark ? ['#86efac', '#22d3ee', '#38bdf8'] : ['#15803d', '#0891b2', '#1d4ed8'];
+      const outerColors = dark ? ['#f8fafc', '#93c5fd', '#3b82f6'] : ['#111827', '#1d4ed8', '#3b82f6'];
+      const innerColors = dark ? ['#a5f3fc', '#38bdf8', '#3b82f6'] : ['#0e7490', '#0284c7', '#1d4ed8'];
       const warnColors = dark ? ['#fde68a', '#fb923c', '#f43f5e'] : ['#d97706', '#ea580c', '#dc2626'];
       const innerStops = innerRed ? warnColors : innerColors;
       const innerText = innerRed ? (dark ? '#fca5a5' : '#dc2626') : (dark ? '#7dd3fc' : '#0e7490');
-      const outerText = dark ? '#c4b5fd' : '#5b21b6';
-      const outerGlow = dark ? 'rgba(96,165,250,.45)' : 'rgba(37,99,235,.25)';
-      const innerGlow = innerRed ? (dark ? 'rgba(244,63,94,.42)' : 'rgba(220,38,38,.24)') : (dark ? 'rgba(56,189,248,.42)' : 'rgba(8,145,178,.26)');
+      const outerText = tone.main;
+      const outerGlow = dark ? 'rgba(147,197,253,.32)' : 'rgba(37,99,235,.18)';
+      const innerGlow = innerRed ? (dark ? 'rgba(244,63,94,.36)' : 'rgba(220,38,38,.20)') : (dark ? 'rgba(56,189,248,.34)' : 'rgba(8,145,178,.20)');
       const outerTrack = dark ? 'rgba(148,163,255,.20)' : 'rgba(37,99,235,.14)';
       const innerTrack = innerRed ? (dark ? 'rgba(244,63,94,.20)' : 'rgba(220,38,38,.14)') : (dark ? 'rgba(45,212,191,.18)' : 'rgba(8,145,178,.14)');
       const C_OUT = 2 * Math.PI * 58;
-      const C_IN = 2 * Math.PI * 42;
+      const C_IN = 2 * Math.PI * 45;
       const outerDash = (outerToneName === 'over' ? 0 : clamp01(outerFrac) * C_OUT);
       const innerDash = clamp01(innerFrac) * C_IN;
       const stops = (id, arr) => h('linearGradient', { id, x1: '0', y1: '0', x2: '1', y2: '1' }, arr.map((color, i) => h('stop', { key: i, offset: arr.length === 1 ? '0' : String(i / (arr.length - 1)), stopColor: color })));
-      return h('div', { style: { position: 'relative', width: 'min(270px, 100%)', aspectRatio: '1 / 1', flex: 'none' } },
-        h('svg', { viewBox: '0 0 200 200', width: 270, height: 270, 'aria-hidden': true, style: { display: 'block', width: '100%', height: '100%', overflow: 'visible' } },
+      return h('div', { style: { position: 'relative', width: 'min(240px, 100%)', aspectRatio: '1 / 1', flex: 'none' } },
+        h('svg', { viewBox: '0 0 200 200', width: 240, height: 240, 'aria-hidden': true, style: { display: 'block', width: '100%', height: '100%', overflow: 'visible' } },
           h('defs', null,
             stops('uc-grad-outer', outerColors),
             stops('uc-grad-inner', innerColors),
             stops('uc-grad-warn', warnColors)),
-          h('circle', { cx: 100, cy: 100, r: 58, fill: 'none', stroke: outerTrack, strokeWidth: 3.6 }),
-          h('circle', { className: 'uc-rp', cx: 100, cy: 100, r: 58, fill: 'none', stroke: 'url(#uc-grad-outer)', strokeWidth: 3.6, strokeLinecap: 'round', strokeDasharray: outerDash + ' ' + Math.max(0, C_OUT - outerDash), transform: 'rotate(-90 100 100)', style: { filter: 'drop-shadow(0 0 4px ' + outerGlow + ')' } }),
-          h('circle', { cx: 100, cy: 100, r: 42, fill: 'none', stroke: innerTrack, strokeWidth: 3 }),
-          h('circle', { className: 'uc-rp', cx: 100, cy: 100, r: 42, fill: 'none', stroke: 'url(#' + (innerRed ? 'uc-grad-warn' : 'uc-grad-inner') + ')', strokeWidth: 3, strokeLinecap: 'round', strokeDasharray: innerDash + ' ' + Math.max(0, C_IN - innerDash), transform: 'rotate(-90 100 100)', style: { filter: 'drop-shadow(0 0 4px ' + innerGlow + ')' } }),
-          h('polyline', { points: '86,38 86,45 76,50', fill: 'none', stroke: 'url(#' + (innerRed ? 'uc-grad-warn' : 'uc-grad-inner') + ')', strokeWidth: 1.0, strokeLinecap: 'round', strokeLinejoin: 'round' }),
-          h('polyline', { points: '114,162 114,155 124,150', fill: 'none', stroke: 'url(#uc-grad-outer)', strokeWidth: 1.1, strokeLinecap: 'round', strokeLinejoin: 'round' }),
-          h('g', { transform: 'translate(100 100) scale(3.6) translate(-10 -10)' },
+          h('circle', { cx: 100, cy: 100, r: 58, fill: 'none', stroke: outerTrack, strokeWidth: 5 }),
+          h('circle', { className: 'uc-rp', cx: 100, cy: 100, r: 58, fill: 'none', stroke: 'url(#uc-grad-outer)', strokeWidth: 5, strokeLinecap: 'round', strokeDasharray: outerDash + ' ' + Math.max(0, C_OUT - outerDash), transform: 'rotate(-90 100 100)', style: { filter: 'drop-shadow(0 0 4px ' + outerGlow + ')' } }),
+          h('circle', { cx: 100, cy: 100, r: 45, fill: 'none', stroke: innerTrack, strokeWidth: 4.2 }),
+          h('circle', { className: 'uc-rp', cx: 100, cy: 100, r: 45, fill: 'none', stroke: 'url(#' + (innerRed ? 'uc-grad-warn' : 'uc-grad-inner') + ')', strokeWidth: 4.2, strokeLinecap: 'round', strokeDasharray: innerDash + ' ' + Math.max(0, C_IN - innerDash), transform: 'rotate(-90 100 100)', style: { filter: 'drop-shadow(0 0 4px ' + innerGlow + ')' } }),
+          h('polyline', { points: '86,40 86,50 72,64', fill: 'none', stroke: 'url(#' + (innerRed ? 'uc-grad-warn' : 'uc-grad-inner') + ')', strokeWidth: 1.1, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('polyline', { points: '114,160 128,150 140,142', fill: 'none', stroke: 'url(#uc-grad-outer)', strokeWidth: 1.2, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('g', { transform: 'translate(100 100) scale(3.2) translate(-10 -10)' },
             String(currency || 'CNY').toUpperCase() === 'USD'
-              ? h('text', { x: 10, y: 14.6, fontSize: 12, fontWeight: 700, textAnchor: 'middle', fill: 'url(#uc-grad-outer)', stroke: 'none', style: Object.assign({}, labelStyle, { filter: 'drop-shadow(0 0 2px ' + outerGlow + ')' }) }, '$')
-              : h('path', { d: 'M7.4 6.1 L10 10.5 M12.6 6.1 L10 10.5 M10 10.5 V15 M7.4 10.5 H12.6 M7.4 12.8 H12.6', fill: 'none', stroke: 'url(#uc-grad-outer)', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 2px ' + outerGlow + ')' } })),
-          innerLabel ? h('text', { x: 86, y: 36, fontSize: 11, fontWeight: 600, textAnchor: 'end', fill: innerText, stroke: labelStroke, strokeWidth: 1.4, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, innerLabel) : null,
-          outerLabel ? h('text', { x: 114, y: 174, fontSize: 11, fontWeight: 600, textAnchor: 'start', fill: outerText, stroke: labelStroke, strokeWidth: 1.4, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, outerLabel) : null,
-          periodTag ? h('text', { className: 'uc-period-tag', x: 18, y: 174, fontSize: 10, fontWeight: 500, textAnchor: 'start', fill: dark ? '#9aa0a6' : '#6f7278', stroke: labelStroke, strokeWidth: 1.2, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, periodTag) : null
+              ? h('text', { x: 10, y: 14.6, fontSize: 12, fontWeight: 700, textAnchor: 'middle', fill: tone.main, stroke: 'none', style: Object.assign({}, labelStyle, { filter: 'drop-shadow(0 0 2px ' + outerGlow + ')' }) }, '$')
+              : h('path', { d: 'M7.4 6.1 L10 10.5 M12.6 6.1 L10 10.5 M10 10.5 V15 M7.4 10.5 H12.6 M7.4 12.8 H12.6', fill: 'none', stroke: tone.main, strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 2px ' + outerGlow + ')' } })),
+          innerLabel ? h('text', { x: 86, y: 36, fontSize: 12, fontWeight: 600, textAnchor: 'end', fill: innerText, stroke: labelStroke, strokeWidth: 1.4, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, innerLabel) : null,
+          outerLabel ? h('text', { x: 114, y: 174, fontSize: 12, fontWeight: 600, textAnchor: 'start', fill: outerText, stroke: labelStroke, strokeWidth: 1.4, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, outerLabel) : null,
+          periodTag ? h('text', { className: 'uc-period-tag', x: 18, y: 174, fontSize: 11, fontWeight: 500, textAnchor: 'start', fill: dark ? '#9aa0a6' : '#6f7278', stroke: labelStroke, strokeWidth: 1.2, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, periodTag) : null
         ));
     }
 
@@ -831,7 +831,7 @@ window.__ModuleLoader__.load({
       const toolbar = h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 } }, periodTabs, currencyTabs);
 
       const top = h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.75 } }, '只读统计：大表盘内圈 = 所有会话在所选周期的合计用量，外圈 = 账号余额；折线旁是「当前值 / 量程」。量程用表盘右上角「设置」单独调整；下方按会话列出各自用量。');
-      const ringCard = h('div', { style: { ...cardStyle, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '18px 16px 12px', marginBottom: 4 } },
+      const ringCard = h('div', { style: { ...cardStyle, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px 16px 10px', marginBottom: 4, alignSelf: 'center', width: 'min(100%, 340px)' } },
         h('button', { type: 'button', onClick: () => setGaugeOpen(true), style: { position: 'absolute', top: 8, right: 8, border: '1px solid rgba(128,128,128,.35)', background: 'transparent', color: 'inherit', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer', opacity: 0.85 } }, '设置'),
         h(DualGauge, { innerFrac: ringFrac, outerFrac: balanceFrac, innerRed: ringFrac > 0.75, outerToneName: balanceOver ? 'over' : 'normal', innerLabel: innerLabelText, outerLabel: outerLabelText, periodTag: periodTagChar(period), currency }));
 
