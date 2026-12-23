@@ -50,7 +50,7 @@ const DEFAULT_PREFS = {
   totalLabelMode: 'range', totalAmountMode: 'usage',
   gaugeInnerMin: 0.25, gaugeInnerCap: 100,
   gaugeOuterMin: 1, gaugeOuterCap: 100,
-  period: 'day', currency: 'CNY',
+  period: 'all', currency: 'CNY',
 };
 const KIND_FIELDS = {
   message: ['messageInnerMin', 'messageInnerCap', 'messageOuterMin', 'messageOuterCap', 'messageLabelMode', 'messageAmountMode'],
@@ -112,10 +112,10 @@ function normalizePrefs(raw, base) {
     messageLabelMode: label('messageLabelMode'), messageAmountMode: amount('messageAmountMode'),
     totalInnerMin: totalInner.min, totalInnerCap: totalInner.cap,
     totalOuterMin: totalOuter.min, totalOuterCap: totalOuter.cap,
-    totalLabelMode: label('totalLabelMode'), totalAmountMode: amount('totalAmountMode'),
+    totalLabelMode: label('totalLabelMode') === 'snapshot' ? 'value' : label('totalLabelMode'), totalAmountMode: amount('totalAmountMode'),
     gaugeInnerMin: gaugeInner.min, gaugeInnerCap: gaugeInner.cap,
     gaugeOuterMin: gaugeOuter.min, gaugeOuterCap: gaugeOuter.cap,
-    period: src.period === 'month' ? 'month' : src.period === 'week' ? 'week' : src.period === 'day' ? 'day' : b.period,
+    period: src.period === 'all' ? 'all' : src.period === 'month' ? 'month' : src.period === 'week' ? 'week' : src.period === 'day' ? 'day' : b.period,
     currency: src.currency === 'USD' ? 'USD' : src.currency === 'CNY' ? 'CNY' : (b.currency || 'CNY'),
   };
 }

@@ -180,7 +180,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- per-session display preferences ----------
-    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 5, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', gaugeInnerMin: 0.25, gaugeInnerCap: 100, gaugeOuterMin: 1, gaugeOuterCap: 100, period: 'day', currency: 'CNY' };
+    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 5, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', gaugeInnerMin: 0.25, gaugeInnerCap: 100, gaugeOuterMin: 1, gaugeOuterCap: 100, period: 'all', currency: 'CNY' };
     const prefsStore = { data: new Map(), listeners: new Map(), inflight: new Map() };
 
     function notifyPrefs(sessionId) {
@@ -372,11 +372,12 @@ window.__ModuleLoader__.load({
       const now = Date.now();
       const t = Number(timeMs) || 0;
       if (!t || t > now + 60_000) return false;
+      if (period === 'all') return true;
       const days = period === 'month' ? 30 : period === 'week' ? 7 : 1;
       return now - t <= days * 24 * 3600 * 1000;
     }
     function periodLabel(period) {
-      return period === 'month' ? '一月' : period === 'week' ? '一周' : '一日';
+      return period === 'all' ? '全部' : period === 'month' ? '一月' : period === 'week' ? '一周' : '一日';
     }
 
     const sessionSpendCache = new WeakMap();
@@ -945,7 +946,7 @@ window.__ModuleLoader__.load({
           isTotal ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, margin: '8px 0 2px', flexWrap: 'wrap' } },
             h('span', { style: { fontSize: 10.5, color: '#6f7278' } }, '周期'),
             h('div', { style: { display: 'inline-flex', gap: 2, background: '#202125', border: '1px solid #303237', borderRadius: 9, padding: 3 } },
-              [['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setViewPeriod(id), style: { border: 0, background: viewPeriod === id ? '#3b3e45' : 'transparent', color: viewPeriod === id ? '#f2f3f4' : '#8d8f95', borderRadius: 7, padding: '4px 8px', font: 'inherit', fontSize: 11.5, cursor: 'pointer' } }, label))),
+              [['all', '全部'], ['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => setViewPeriod(id), style: { border: 0, background: viewPeriod === id ? '#3b3e45' : 'transparent', color: viewPeriod === id ? '#f2f3f4' : '#8d8f95', borderRadius: 7, padding: '4px 8px', font: 'inherit', fontSize: 11.5, cursor: 'pointer' } }, label))),
             h('span', { style: { fontSize: 10.5, color: '#6f7278', marginLeft: 4 } }, '查看'),
             h('div', { style: { display: 'inline-flex', gap: 2, background: '#202125', border: '1px solid #303237', borderRadius: 9, padding: 3 } },
               tabBtn('detail', '明细'), tabBtn('history', '消息历史'))) : null,
@@ -1015,7 +1016,8 @@ window.__ModuleLoader__.load({
       const baseInnerCap = isTotal ? base.totalInnerCap : base.messageInnerCap;
       const baseOuterMin = isTotal ? base.totalOuterMin : base.messageOuterMin;
       const baseOuterCap = isTotal ? base.totalOuterCap : base.messageOuterCap;
-      const baseLabel = isTotal ? base.totalLabelMode : base.messageLabelMode;
+      const rawLabel = isTotal ? base.totalLabelMode : base.messageLabelMode;
+      const baseLabel = isTotal && rawLabel === 'snapshot' ? 'value' : rawLabel;
       const baseAmount = isTotal ? base.totalAmountMode : base.messageAmountMode;
       const [innerMinVal, setInnerMinVal] = useState(String(baseInnerMin));
       const [innerCapVal, setInnerCapVal] = useState(String(baseInnerCap));
@@ -1104,6 +1106,7 @@ window.__ModuleLoader__.load({
           isTotal ? h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '周期'),
             h('div', { className: 'uc-seg' },
+              h('button', { type: 'button', className: period === 'all' ? 'active' : '', onClick: () => setPeriod('all') }, '全部'),
               h('button', { type: 'button', className: period === 'day' ? 'active' : '', onClick: () => setPeriod('day') }, '一日'),
               h('button', { type: 'button', className: period === 'week' ? 'active' : '', onClick: () => setPeriod('week') }, '一周'),
               h('button', { type: 'button', className: period === 'month' ? 'active' : '', onClick: () => setPeriod('month') }, '一月'))) : null,
@@ -1111,7 +1114,8 @@ window.__ModuleLoader__.load({
             h('span', { className: 'uc-lbl' }, '量程标签'),
             h('select', { style: selStyle, value: labelMode, onChange: (e) => setLabelMode(e.target.value) },
               h('option', { value: 'range' }, '量程'), h('option', { value: 'value' }, '当前值'),
-              h('option', { value: 'snapshot' }, '当时值（快照）'), h('option', { value: 'combo' }, '数字 / 量程'))),
+              isTotal ? null : h('option', { value: 'snapshot' }, '当时值（快照）'),
+              h('option', { value: 'combo' }, '数字 / 量程'))),
           h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '右侧金额'),
             h('select', { style: selStyle, value: amountMode, onChange: (e) => setAmountMode(e.target.value) },
@@ -1213,8 +1217,8 @@ window.__ModuleLoader__.load({
       const stepCost = detail ? detail.cost : 0;
       const messageCost = totalMode ? 0 : (turnUsage > 0 ? turnUsage : stepCost);
       const sessionTotal = usageRows.reduce((sum, row) => sum + row.cost, 0);
-      // 「下面总用量」= 本会话全部模型调用之和，不再按周期或第三方账本。
-      const totalUsage = sessionTotal;
+      // 「下面总用量」按总用量图标的周期设置（全部 / 一日 / 一周 / 一月）从官方 usage 汇总。
+      const totalUsage = chatHook((snapshot) => sessionSpendInPeriod(snapshot, prefs.period, currentModel));
       const [messageSnapshot, setMessageSnapshot] = useState(null);
 
       useEffect(() => {
@@ -1259,7 +1263,7 @@ window.__ModuleLoader__.load({
       const outerToneName = outerValue > outerRange + 1e-9 ? 'over' : 'normal';
       const innerLabel = rangeLabelText(labelMode, showUsage, innerRange, currency, fxRate);
       const outerLabel = rangeLabelText(labelMode, outerValue, outerRange, currency, fxRate);
-      const rightText = labelMode === 'combo' ? '' : rightAmountText(amountMode, {
+      const rightText = (labelMode === 'value' || labelMode === 'combo') ? '' : rightAmountText(amountMode, {
         usage: totalMode ? showTotalUsage : showUsage,
         totalUsage: showTotalUsage,
         totalBalance: showBalance === null ? 0 : showBalance,
