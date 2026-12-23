@@ -50,12 +50,15 @@ const DEFAULT_PREFS = {
   totalLabelMode: 'range', totalAmountMode: 'usage',
   gaugeInnerMin: 1, gaugeInnerCap: null,
   gaugeOuterMin: 1, gaugeOuterCap: null,
+  messageInnerOrange: 10, messageInnerRed: 15, messageOuterOrange: 5, messageOuterRed: 2,
+  totalInnerOrange: 10, totalInnerRed: 15, totalOuterOrange: 5, totalOuterRed: 2,
+  gaugeInnerOrange: 10, gaugeInnerRed: 15, gaugeOuterOrange: 5, gaugeOuterRed: 2,
   period: 'all', currency: 'CNY',
 };
 const KIND_FIELDS = {
-  message: ['messageInnerMin', 'messageInnerCap', 'messageOuterMin', 'messageOuterCap', 'messageLabelMode', 'messageAmountMode'],
-  total: ['totalInnerMin', 'totalInnerCap', 'totalOuterMin', 'totalOuterCap', 'totalLabelMode', 'totalAmountMode', 'period'],
-  gauge: ['gaugeInnerMin', 'gaugeInnerCap', 'gaugeOuterMin', 'gaugeOuterCap'],
+  message: ['messageInnerMin', 'messageInnerCap', 'messageOuterMin', 'messageOuterCap', 'messageLabelMode', 'messageAmountMode', 'messageInnerOrange', 'messageInnerRed', 'messageOuterOrange', 'messageOuterRed'],
+  total: ['totalInnerMin', 'totalInnerCap', 'totalOuterMin', 'totalOuterCap', 'totalLabelMode', 'totalAmountMode', 'period', 'totalInnerOrange', 'totalInnerRed', 'totalOuterOrange', 'totalOuterRed'],
+  gauge: ['gaugeInnerMin', 'gaugeInnerCap', 'gaugeOuterMin', 'gaugeOuterCap', 'gaugeInnerOrange', 'gaugeInnerRed', 'gaugeOuterOrange', 'gaugeOuterRed'],
 };
 const LABEL_MODES = new Set(['range', 'value', 'snapshot', 'combo']);
 const AMOUNT_MODES = new Set([
@@ -113,6 +116,24 @@ function normalizePrefs(raw, base) {
   const totalOuter = range('totalOuterMin', 'totalOuterCap', 'outer', 1, 100);
   const gaugeInner = range('gaugeInnerMin', 'gaugeInnerCap', 'outer', 1, null);
   const gaugeOuter = range('gaugeOuterMin', 'gaugeOuterCap', 'outer', 1, null);
+  const threshold = (key, def) => {
+    const input = src[key] !== undefined ? src[key] : b[key];
+    if (input === null || input === '' || input === undefined) return def;
+    const n = Number(input);
+    return Number.isFinite(n) && n >= 0 ? n : def;
+  };
+  const toneThresholds = (prefix) => {
+    let innerOrange = threshold(prefix + 'InnerOrange', 10);
+    let innerRed = threshold(prefix + 'InnerRed', 15);
+    if (!(innerRed > innerOrange)) { innerOrange = 10; innerRed = 15; }
+    let outerOrange = threshold(prefix + 'OuterOrange', 5);
+    let outerRed = threshold(prefix + 'OuterRed', 2);
+    if (!(outerOrange > outerRed)) { outerOrange = 5; outerRed = 2; }
+    return { innerOrange, innerRed, outerOrange, outerRed };
+  };
+  const messageTone = toneThresholds('message');
+  const totalTone = toneThresholds('total');
+  const gaugeTone = toneThresholds('gauge');
   const legacyLabel = LABEL_MODES.has(src.labelMode) ? src.labelMode : undefined;
   const legacyAmount = AMOUNT_MODES.has(src.amountMode) ? src.amountMode : undefined;
   const label = (key) => LABEL_MODES.has(src[key]) ? src[key] : (legacyLabel || b[key]);
@@ -126,6 +147,12 @@ function normalizePrefs(raw, base) {
     totalLabelMode: label('totalLabelMode') === 'snapshot' ? 'value' : label('totalLabelMode'), totalAmountMode: amount('totalAmountMode'),
     gaugeInnerMin: gaugeInner.min, gaugeInnerCap: gaugeInner.cap,
     gaugeOuterMin: gaugeOuter.min, gaugeOuterCap: gaugeOuter.cap,
+    messageInnerOrange: messageTone.innerOrange, messageInnerRed: messageTone.innerRed,
+    messageOuterOrange: messageTone.outerOrange, messageOuterRed: messageTone.outerRed,
+    totalInnerOrange: totalTone.innerOrange, totalInnerRed: totalTone.innerRed,
+    totalOuterOrange: totalTone.outerOrange, totalOuterRed: totalTone.outerRed,
+    gaugeInnerOrange: gaugeTone.innerOrange, gaugeInnerRed: gaugeTone.innerRed,
+    gaugeOuterOrange: gaugeTone.outerOrange, gaugeOuterRed: gaugeTone.outerRed,
     period: src.period === 'all' ? 'all' : src.period === 'month' ? 'month' : src.period === 'week' ? 'week' : src.period === 'day' ? 'day' : b.period,
     currency: src.currency === 'USD' ? 'USD' : src.currency === 'CNY' ? 'CNY' : (b.currency || 'CNY'),
   };
@@ -666,17 +693,29 @@ export function apply(ctx) {
   }
 
   // 仅在用户切换到一日/一周/一月时，才精确读取全部会话；默认“全部”走快速列表接口。
-  const allPeriodCache = { at: 0, promise: null, data: null };
+  const PERIOD_CACHE_PATH = path.join(DSH_HOME, 'dsh-usage-cost-periods.json');
+  let allPeriodCache = { at: 0, promise: null, data: null };
+  try {
+    const raw = JSON.parse(fs.readFileSync(PERIOD_CACHE_PATH, 'utf8'));
+    const data = raw && raw.data;
+    if (data && ['day', 'week', 'month'].every((k) => Number.isFinite(Number(data[k])))) {
+      allPeriodCache = {
+        at: Number(raw.at) || 0,
+        promise: null,
+        data: { day: Number(data.day), week: Number(data.week), month: Number(data.month) },
+      };
+    }
+  } catch (err) {}
   async function loadAllPeriodTotals() {
     if (!sessionQuery) throw new Error('sessionQuery unavailable');
-    if (allPeriodCache.data && Date.now() - allPeriodCache.at < 30_000) return allPeriodCache.data;
+    if (allPeriodCache.data && Date.now() - allPeriodCache.at < 300_000) return allPeriodCache.data;
     if (allPeriodCache.promise) return allPeriodCache.promise;
     allPeriodCache.promise = (async () => {
       const records = (await sessionQuery.listSessions()).filter((r) => r.header);
       const totals = { day: 0, week: 0, month: 0 };
       const now = Date.now();
       let index = 0;
-      const concurrency = 6;
+      const concurrency = 10;
       async function worker() {
         while (true) {
           const i = index++;
@@ -703,6 +742,10 @@ export function apply(ctx) {
       allPeriodCache.promise = null;
       allPeriodCache.at = Date.now();
       allPeriodCache.data = data;
+      try {
+        fs.mkdirSync(DSH_HOME, { recursive: true });
+        fs.writeFileSync(PERIOD_CACHE_PATH, JSON.stringify({ at: allPeriodCache.at, data }), { mode: 0o600 });
+      } catch (err) {}
       return data;
     } catch (err) {
       allPeriodCache.promise = null;
@@ -728,16 +771,32 @@ export function apply(ctx) {
         }
         const period = url.searchParams.get('period');
         if (period === 'day' || period === 'week' || period === 'month') {
+          // 有缓存就先返回旧值（毫秒级），过期后后台刷新，避免切周期时卡住。
+          if (allPeriodCache.data) {
+            if (Date.now() - allPeriodCache.at >= 300_000) loadAllPeriodTotals().catch(() => {});
+            const totals = allPeriodCache.data;
+            sendJson(res, 200, { ok: true, period, total: totals[period], periodTotals: totals });
+            return;
+          }
           const totals = await loadAllPeriodTotals();
           sendJson(res, 200, { ok: true, period, total: totals[period], periodTotals: totals });
           return;
         }
-        sendJson(res, 200, { ok: true, ...(await loadAllSessionUsage(false)) });
+        const usageData = await loadAllSessionUsage(false);
+        // 打开用量页（默认全部）时，后台预热全部会话的日/周/月合计；这样之后切周期命中缓存。
+        if (!allPeriodCache.data || Date.now() - allPeriodCache.at >= 300_000) loadAllPeriodTotals().catch(() => {});
+        sendJson(res, 200, { ok: true, ...usageData });
       } catch (err) {
         sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
       }
     },
   }));
+
+  // 插件加载后延迟预热一次全量周期合计；之后打开用量页/切周期可直接命中缓存。
+  const periodWarmTimer = setTimeout(() => {
+    if (sessionQuery) loadAllPeriodTotals().catch(() => {});
+  }, 8000);
+  ctx.effect(() => () => clearTimeout(periodWarmTimer));
 
   ctx.effect(() => webServer.register({
     kind: 'exact', path: '/dsh-usage-cost/session-summary',
