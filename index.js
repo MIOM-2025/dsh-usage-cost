@@ -41,7 +41,6 @@ function readJson(req, limit = 16 * 1024) {
 }
 
 const PREFS_PATH = path.join(DSH_HOME, 'dsh-usage-cost-prefs.json');
-const WHALE_LEDGER = path.join(DSH_HOME, '.dshw-usage.json');
 const DEFAULT_PREFS = {
   messageInnerMin: 0.25, messageInnerCap: 5,
   messageOuterMin: 1, messageOuterCap: 100,
@@ -568,34 +567,6 @@ export function apply(ctx) {
     const avg = (arr) => (arr[0] + arr[1]) / 2;
     return (hit * avg(p.hit) + miss * avg(p.miss) + out * avg(p.out)) / 1e6;
   }
-  function ledgerToday() {
-    try {
-      const raw = JSON.parse(fs.readFileSync(WHALE_LEDGER, 'utf8'));
-      const key = usageDateKey(Date.now());
-      const history = raw.history && typeof raw.history === 'object' ? raw.history : {};
-      let v = Number(history[key]);
-      if (!Number.isFinite(v)) v = raw.date === key ? Number(raw.todayUsage) : 0;
-      return Number.isFinite(v) && v > 0 ? v : 0;
-    } catch (err) { return 0; }
-  }
-  function ledgerPeriodTotals() {
-    const totals = { day: 0, week: 0, month: 0 };
-    try {
-      const raw = JSON.parse(fs.readFileSync(WHALE_LEDGER, 'utf8'));
-      const history = raw.history && typeof raw.history === 'object' ? raw.history : {};
-      const dayKey = usageDateKey(Date.now());
-      const today = Number(history[dayKey]);
-      const todayUsage = Number.isFinite(today) ? today : (raw.date === dayKey ? Number(raw.todayUsage) || 0 : 0);
-      for (let offset = 0; offset < 30; offset++) {
-        const key = usageDateKey(Date.now() - offset * 24 * 3600 * 1000);
-        const v = offset === 0 ? todayUsage : Number(history[key]) || 0;
-        if (offset < 1) totals.day += v;
-        if (offset < 7) totals.week += v;
-        totals.month += v;
-      }
-    } catch (err) {}
-    return totals;
-  }
   let usageCache = { at: 0, promise: null, data: null };
   async function loadAllSessionUsage(force) {
     if (!sessionQuery) throw new Error('sessionQuery unavailable');
@@ -605,8 +576,8 @@ export function apply(ctx) {
       const records = await sessionQuery.listSessions();
       const roots = records.filter((r) => r.header);
       const sessions = [];
-      let todayTotal = ledgerToday();
       let allTotal = 0;
+      const dayTotals = new Map();
       const todayKey = usageDateKey(Date.now());
       for (const record of roots) {
         const header = record.header;
@@ -616,7 +587,7 @@ export function apply(ctx) {
         let messageCount = 0;
         let estimated = true;
         let tokens = 0;
-        if (record.live) {
+        if (true) {
           const exact = await readSessionUsage(record);
           if (exact) {
             title = exact.title;
@@ -626,6 +597,10 @@ export function apply(ctx) {
             messageCount = vals.length;
             tokens = vals.reduce((a, m) => a + m.tokens, 0);
             estimated = false;
+            for (const m of vals) {
+              const dayKey = usageDateKey(m.time);
+              dayTotals.set(dayKey, (dayTotals.get(dayKey) || 0) + m.cost);
+            }
           }
         }
         if (estimated) {
@@ -646,7 +621,13 @@ export function apply(ctx) {
           cwd: header.cwd || '', totalCost, todayCost, messageCount, tokens, estimated,
         });
       }
-      const periodTotals = ledgerPeriodTotals();
+      const dayKeyAt = (offset) => usageDateKey(Date.now() - offset * 24 * 3600 * 1000);
+      const sumDays = (n) => {
+        let total = 0;
+        for (let i = 0; i < n; i++) total += dayTotals.get(dayKeyAt(i)) || 0;
+        return total;
+      };
+      const periodTotals = { day: sumDays(1), week: sumDays(7), month: sumDays(30) };
       return { todayTotal: periodTotals.day, allTotal, today: todayKey, periodTotals, sessions };
     })();
     try {

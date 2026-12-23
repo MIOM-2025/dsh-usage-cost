@@ -896,7 +896,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'uc-value' }, fc(viewCost))),
           h('div', { className: 'uc-drow', style: { marginTop: 6 } }, h('span', null, '本会话累计'), h('span', null, fc(effectiveSessionTotal))),
           h('div', { className: 'uc-drow' }, h('span', null, '总余额'), h('span', null, balanceKnown ? fm(balance) : '未知')),
-          h('div', { className: 'uc-drow' }, h('span', null, 'Tokens'), h('span', null, fmtTokens(tokenRows)))),
+          h('div', { className: 'uc-drow' }, h('span', null, isTotal ? 'Tokens（本期限）' : 'Tokens（最后一次调用）'), h('span', null, fmtTokens(tokenRows)))),
         isTotal
           ? h('div', { className: 'uc-card' },
               h('div', { className: 'uc-row' },
@@ -915,8 +915,8 @@ window.__ModuleLoader__.load({
               h('div', { className: 'uc-row' }, h('div', { className: 'uc-label' }, '时段'), h('div', { className: 'uc-value', style: { fontSize: 12 } }, detail && detail.peak ? '峰时' : '闲时')),
               h('div', { className: 'uc-drow', style: { marginTop: 6 } }, h('span', null, '峰时费用'), h('span', null, fc(actualPeak))),
               h('div', { className: 'uc-drow' }, h('span', null, '闲时费用'), h('span', null, fc(actualOff))),
-              h('div', { className: 'uc-drow' }, h('span', null, '当前实际费用'), h('span', null, fc(viewCost)))),
-        detail ? h('div', { className: 'uc-section' }, '本条消息') : null,
+              h('div', { className: 'uc-drow' }, h('span', null, isTotal ? '当前实际费用' : '本条消息合计'), h('span', null, fc(viewCost)))),
+        detail ? h('div', { className: 'uc-section' }, '本条消息 · 最后一次调用明细') : null,
         detail ? h('div', { className: 'uc-card' },
           h('div', { className: 'uc-details' },
             h('div', { className: 'uc-drow' }, h('span', null, '缓存命中'), h('span', null, fmtTokens(detail.hit) + ' tok × ' + fmtUnitPrice(detail.prices.hit[detail.peak ? 1 : 0], currency, fxRate) + '/M')),
@@ -1184,9 +1184,37 @@ window.__ModuleLoader__.load({
       const outerMin = totalMode ? prefs.totalOuterMin : prefs.messageOuterMin;
       const outerCap = totalMode ? prefs.totalOuterCap : prefs.messageOuterCap;
       const chatHook = typeof useChat === 'function' ? useChat : function () { return 0; };
-      const totalUsage = chatHook((snapshot) => sessionSpendInPeriod(snapshot, prefs.period, currentModel));
       const usageRows = chatHook((snapshot) => sessionRows(snapshot, currentModel), rowsEqual);
-      const messageCost = detail ? detail.cost : 0;
+      // 每条可见消息的金额 = 该消息所在 turn 的全部模型调用之和（DSH 官方 usage 记录），不是单个 step。
+      const turnUsage = chatHook((snapshot) => {
+        try {
+          if (totalMode || !messageId) return 0;
+          let turn;
+          for (const node of snapshot.nodes.values()) {
+            if (node && node.kind === 'assistant-step' && node.data && node.data.finalNode && node.data.finalNode.messageId === messageId) {
+              turn = node.data.turn;
+              break;
+            }
+          }
+          if (turn === undefined || turn === null) return 0;
+          const keys = snapshot.locations && typeof snapshot.locations.getTurn === 'function' ? snapshot.locations.getTurn(turn) : null;
+          let total = 0;
+          for (const key of keys || []) {
+            const node = snapshot.nodes.get(key);
+            if (!node || node.kind !== 'assistant-step' || !node.data) continue;
+            const usage = node.data.usage || (node.data.finalNode && node.data.finalNode.usage);
+            if (!usage) continue;
+            const time = node.data.time || (node.data.finalNode && node.data.finalNode.time) || 0;
+            total += detailOf(usage, time, currentModel).cost;
+          }
+          return total;
+        } catch (err) { return 0; }
+      });
+      const stepCost = detail ? detail.cost : 0;
+      const messageCost = totalMode ? 0 : (turnUsage > 0 ? turnUsage : stepCost);
+      const sessionTotal = usageRows.reduce((sum, row) => sum + row.cost, 0);
+      // 「下面总用量」= 本会话全部模型调用之和，不再按周期或第三方账本。
+      const totalUsage = sessionTotal;
       const [messageSnapshot, setMessageSnapshot] = useState(null);
 
       useEffect(() => {
@@ -1217,7 +1245,6 @@ window.__ModuleLoader__.load({
       }, [open, settingsOpen]);
 
       const periodRows = usageRows.filter((row) => inPeriod(row.time, prefs.period));
-      const sessionTotal = usageRows.reduce((sum, row) => sum + row.cost, 0);
       const useSnapshot = labelMode === 'snapshot' && !totalMode && messageSnapshot;
       const showUsage = useSnapshot ? Number(messageSnapshot.usage) : (totalMode ? totalUsage : messageCost);
       const showTotalUsage = useSnapshot ? Number(messageSnapshot.totalUsage) : totalUsage;
