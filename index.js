@@ -48,7 +48,7 @@ const DEFAULT_PREFS = {
   totalInnerMin: 0.25, totalInnerCap: 100,
   totalOuterMin: 1, totalOuterCap: 100,
   totalLabelMode: 'range', totalAmountMode: 'usage',
-  gaugeInnerMin: 0.25, gaugeInnerCap: null,
+  gaugeInnerMin: 1, gaugeInnerCap: null,
   gaugeOuterMin: 1, gaugeOuterCap: null,
   period: 'all', currency: 'CNY',
 };
@@ -111,7 +111,7 @@ function normalizePrefs(raw, base) {
   const messageOuter = range('messageOuterMin', 'messageOuterCap', 'outer', 1, 100);
   const totalInner = range('totalInnerMin', 'totalInnerCap', 'inner', 0.25, 100);
   const totalOuter = range('totalOuterMin', 'totalOuterCap', 'outer', 1, 100);
-  const gaugeInner = range('gaugeInnerMin', 'gaugeInnerCap', 'inner', 0.25, null);
+  const gaugeInner = range('gaugeInnerMin', 'gaugeInnerCap', 'outer', 1, null);
   const gaugeOuter = range('gaugeOuterMin', 'gaugeOuterCap', 'outer', 1, null);
   const legacyLabel = LABEL_MODES.has(src.labelMode) ? src.labelMode : undefined;
   const legacyAmount = AMOUNT_MODES.has(src.amountMode) ? src.amountMode : undefined;
@@ -132,7 +132,7 @@ function normalizePrefs(raw, base) {
 }
 
 function emptyPrefsFile() {
-  return { version: 1, global: { ...DEFAULT_PREFS }, sessions: {}, knownSessions: [] };
+  return { version: 2, global: { ...DEFAULT_PREFS }, sessions: {}, knownSessions: [] };
 }
 
 function loadPrefsFile() {
@@ -147,6 +147,20 @@ function loadPrefsFile() {
     }
     if (Array.isArray(raw && raw.knownSessions)) {
       out.knownSessions = [...new Set(raw.knownSessions.filter((x) => typeof x === 'string' && x))];
+    }
+    // 1.7.0 迁移：旧版用量页大表盘默认最大值 100、内圈最小值 0.25 改为无上限/1；
+    // 文件版本号保证只做一次，之后用户主动设置的有限最大量程仍会保留。
+    if (!raw || raw.version !== 2) {
+      const migrateScope = (scope) => {
+        if (!scope) return;
+        if (scope.gaugeInnerCap === 100) scope.gaugeInnerCap = null;
+        if (scope.gaugeOuterCap === 100) scope.gaugeOuterCap = null;
+        if (scope.gaugeInnerMin === 0.25) scope.gaugeInnerMin = 1;
+      };
+      migrateScope(out.global);
+      for (const scope of Object.values(out.sessions)) migrateScope(scope);
+      out.version = 2;
+      savePrefsFile(out);
     }
     return out;
   } catch {
@@ -598,7 +612,7 @@ export function apply(ctx) {
         let messageCount = 0;
         let estimated = true;
         let tokens = 0;
-        if (true) {
+        if (record.live) {
           const exact = await readSessionUsage(record);
           if (exact) {
             title = exact.title;

@@ -180,7 +180,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- per-session display preferences ----------
-    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 100, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', gaugeInnerMin: 0.25, gaugeInnerCap: null, gaugeOuterMin: 1, gaugeOuterCap: null, period: 'all', currency: 'CNY' };
+    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 100, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', gaugeInnerMin: 1, gaugeInnerCap: null, gaugeOuterMin: 1, gaugeOuterCap: null, period: 'all', currency: 'CNY' };
     const prefsStore = { data: new Map(), listeners: new Map(), inflight: new Map() };
 
     function notifyPrefs(sessionId) {
@@ -301,8 +301,8 @@ window.__ModuleLoader__.load({
       if (n >= 5 && Math.abs(n / 5 - Math.round(n / 5)) < 1e-9) return Math.round(n);
       return undefined;
     }
-    function autoRange(value, cap, min, ring) {
-      const isOuter = ring === 'outer';
+    function autoRange(value, cap, min, ring, forceOuter) {
+      const isOuter = ring === 'outer' || forceOuter === true;
       const floor = isOuter ? 1 : 0.25;
       const defCap = isOuter ? 100 : 5;
       const v = Math.max(0, Number(value) || 0);
@@ -350,29 +350,39 @@ window.__ModuleLoader__.load({
     }
     function capText(v) { return v === null || v === undefined ? '' : String(v); }
 
-    // 用量页的大表盘：总用量图标的放大版（外圈余额、内圈本周期用量），两圈使用各自量程。
-    function DualGauge({ innerFrac, outerFrac, innerRed, outerToneName, text, label, periodTag }) {
+    // 用量页的大表盘：照底部总用量图标的格式（内/外圈、中心币种符号、量程标签、折线、周期标记）。
+    function DualGauge({ innerFrac, outerFrac, innerRed, outerToneName, innerLabel, outerLabel, periodTag, currency }) {
       const dark = useDarkTheme();
       const palette = dark ? TONES : LIGHT_TONES;
       const tone = palette[outerToneName] || palette.normal;
       const innerColor = innerRed ? '#f2545b' : '#8fc7ff';
       const innerTrack = innerRed ? 'rgba(242,84,91,.20)' : 'rgba(143,199,255,.18)';
       const innerGlow = innerRed ? 'rgba(242,84,91,.42)' : 'rgba(120,190,255,.42)';
+      const labelStroke = dark ? '#000' : '#fff';
+      const labelStyle = { fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif' };
       const C_OUT = 2 * Math.PI * 52;
       const C_IN = 2 * Math.PI * 38;
       const outerDash = (outerToneName === 'over' ? 0 : clamp01(outerFrac) * C_OUT);
       const innerDash = clamp01(innerFrac) * C_IN;
       return h('div', { style: { position: 'relative', width: 210, height: 210, flex: 'none' } },
-        h('svg', { viewBox: '0 0 120 120', width: 210, height: 210, 'aria-hidden': true, style: { display: 'block' } },
+        h('svg', { viewBox: '0 0 120 120', width: 210, height: 210, 'aria-hidden': true, style: { display: 'block', overflow: 'visible' } },
           h('circle', { cx: 60, cy: 60, r: 52, fill: 'none', stroke: tone.track, strokeWidth: 3 }),
           h('circle', { className: 'uc-rp', cx: 60, cy: 60, r: 52, fill: 'none', stroke: tone.main, strokeWidth: 3, strokeLinecap: 'round', strokeDasharray: outerDash + ' ' + Math.max(0, C_OUT - outerDash), transform: 'rotate(-90 60 60)', style: { filter: 'drop-shadow(0 0 3px ' + tone.glow + ')' } }),
           h('circle', { cx: 60, cy: 60, r: 38, fill: 'none', stroke: innerTrack, strokeWidth: 2.4 }),
           h('circle', { className: 'uc-rp', cx: 60, cy: 60, r: 38, fill: 'none', stroke: innerColor, strokeWidth: 2.4, strokeLinecap: 'round', strokeDasharray: innerDash + ' ' + Math.max(0, C_IN - innerDash), transform: 'rotate(-90 60 60)', style: { filter: 'drop-shadow(0 0 3px ' + innerGlow + ')' } }),
-          periodTag ? h('text', { className: 'uc-period-tag', x: 20, y: 106, fontSize: 6, fontWeight: 500, textAnchor: 'start', fill: dark ? '#9aa0a6' : '#6f7278', stroke: dark ? '#000' : '#fff', strokeWidth: 0.9, strokeLinejoin: 'round', paintOrder: 'stroke', style: { fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif' } }, periodTag) : null),
-        h('div', { style: { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', pointerEvents: 'none', gap: 2 } },
-          h('div', { className: 'uc-dual-num' }, text),
-          label ? h('div', { className: 'uc-dual-label' }, label) : null));
+          h('polyline', { points: '4,9 9,9 15,16', fill: 'none', stroke: innerColor, strokeWidth: 0.8, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('polyline', { points: '116,108 116,101 109,95', fill: 'none', stroke: tone.main, strokeWidth: 0.9, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('g', { transform: 'translate(60 60) scale(2.0) translate(-10 -10)' },
+            String(currency || 'CNY').toUpperCase() === 'USD'
+              ? h('text', { x: 10, y: 14.6, fontSize: 12, fontWeight: 700, textAnchor: 'middle', fill: tone.main, stroke: 'none', style: Object.assign({}, labelStyle, { filter: 'drop-shadow(0 0 2px ' + tone.glow + ')' }) }, '$')
+              : h('path', { d: 'M7.4 6.1 L10 10.5 M12.6 6.1 L10 10.5 M10 10.5 V15 M7.4 10.5 H12.6 M7.4 12.8 H12.6', fill: 'none', stroke: tone.main, strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 2px ' + tone.glow + ')' } })),
+          innerLabel ? h('text', { x: 2, y: 18, fontSize: 7, fontWeight: 400, textAnchor: 'start', fill: innerColor, stroke: labelStroke, strokeWidth: 1.3, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, innerLabel) : null,
+          outerLabel ? h('text', { x: 118, y: 112, fontSize: 7, fontWeight: 400, textAnchor: 'end', fill: tone.main, stroke: labelStroke, strokeWidth: 1.3, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, outerLabel) : null,
+          periodTag ? h('text', { className: 'uc-period-tag', x: 20, y: 107, fontSize: 6.5, fontWeight: 500, textAnchor: 'start', fill: dark ? '#9aa0a6' : '#6f7278', stroke: labelStroke, strokeWidth: 1.0, strokeLinejoin: 'round', paintOrder: 'stroke', style: labelStyle }, periodTag) : null
+        ));
     }
+
+
 
     function inPeriod(timeMs, period) {
       const now = Date.now();
@@ -399,6 +409,29 @@ window.__ModuleLoader__.load({
     }
     function writeDashboardPeriod(v) {
       try { if (typeof localStorage !== 'undefined' && validPeriodValue(v)) localStorage.setItem(DASHBOARD_PERIOD_KEY, v); } catch (err) {}
+    }
+    const DASHBOARD_LABEL_KEY = 'dsh-usage-cost:dashboard-label-mode';
+    const DASHBOARD_AMOUNT_KEY = 'dsh-usage-cost:dashboard-amount-mode';
+    const LAST_SESSION_KEY = 'dsh-usage-cost:last-session-id';
+    const DASHBOARD_LABEL_VALUES = new Set(['range', 'value', 'combo']);
+    const DASHBOARD_AMOUNT_VALUES = new Set(['usage', 'totalUsage', 'totalBalance', 'balance', 'usage/totalUsage', 'usage/balance', 'totalUsage/balance']);
+    function readStoredChoice(key, valid) {
+      try {
+        if (typeof localStorage === 'undefined') return null;
+        const v = localStorage.getItem(key);
+        return v && valid.has(v) ? v : null;
+      } catch (err) { return null; }
+    }
+    function writeStoredChoice(key, value, valid) {
+      try { if (typeof localStorage !== 'undefined' && valid.has(value)) localStorage.setItem(key, value); } catch (err) {}
+    }
+    function readDashboardLabelMode() { return readStoredChoice(DASHBOARD_LABEL_KEY, DASHBOARD_LABEL_VALUES); }
+    function readDashboardAmountMode() { return readStoredChoice(DASHBOARD_AMOUNT_KEY, DASHBOARD_AMOUNT_VALUES); }
+    function readLastSessionId() {
+      try { if (typeof localStorage === 'undefined') return null; return localStorage.getItem(LAST_SESSION_KEY) || null; } catch (err) { return null; }
+    }
+    function writeLastSessionId(v) {
+      try { if (typeof localStorage !== 'undefined' && v) localStorage.setItem(LAST_SESSION_KEY, String(v)); } catch (err) {}
     }
 
     const sessionSpendCache = new WeakMap();
@@ -706,6 +739,11 @@ window.__ModuleLoader__.load({
       const periodTouched = useRef(false);
       const [currencyBusy, setCurrencyBusy] = useState(false);
       const [gaugeOpen, setGaugeOpen] = useState(false);
+      const lastSessionId = readLastSessionId();
+      const [sessionSummary, setSessionSummary] = useState(() => {
+        const cached = lastSessionId ? sessionSummaryCache.get(lastSessionId) : null;
+        return cached && cached.data ? cached.data : null;
+      });
       useEffect(() => {
         let alive = true;
         setLoading(true);
@@ -723,6 +761,14 @@ window.__ModuleLoader__.load({
         if (stored) { setPeriod(stored); return; }
         setPeriod(prefs && validPeriodValue(prefs.period) ? prefs.period : 'all');
       }, [prefsResp]);
+      useEffect(() => {
+        if (!lastSessionId) { setSessionSummary(null); return undefined; }
+        let alive = true;
+        const cached = sessionSummaryCache.get(lastSessionId);
+        if (cached && cached.data) setSessionSummary(cached.data);
+        fetchSessionSummary(lastSessionId).then((d) => { if (alive && d && d.ok) setSessionSummary(d); });
+        return () => { alive = false; };
+      }, [lastSessionId]);
       async function changeCurrency(next) {
         if (currencyBusy || next === currency) return;
         setCurrencyBusy(true);
@@ -750,33 +796,38 @@ window.__ModuleLoader__.load({
       const sessions = (data && data.sessions) || [];
       const balanceNum = overview && overview.balance && overview.balance.ok && Number.isFinite(Number(overview.balance.total)) ? Number(overview.balance.total) : null;
       const balance = balanceNum !== null ? fmtMoney(balanceNum, currency, fxRate, overview.balance.currency) : '—';
-      const periodTotal = data && data.periodTotals && Number.isFinite(Number(data.periodTotals[period])) ? Number(data.periodTotals[period]) : (period === 'all' && data && Number.isFinite(Number(data.allTotal)) ? Number(data.allTotal) : (period === 'day' && data && Number.isFinite(Number(data.todayTotal)) ? Number(data.todayTotal) : null));
-      const periodText = periodTotal === null ? '—' : fmtCost(periodTotal, currency, fxRate);
+      const summaryPeriods = sessionSummary && sessionSummary.periodTotals && typeof sessionSummary.periodTotals === 'object' ? sessionSummary.periodTotals : null;
+      const periodTotal = summaryPeriods && Number.isFinite(Number(summaryPeriods[period])) ? Number(summaryPeriods[period]) : null;
+      const sessionAllTotal = summaryPeriods && Number.isFinite(Number(summaryPeriods.all)) ? Number(summaryPeriods.all) : null;
       const allText = data && Number.isFinite(Number(data.allTotal)) ? fmtCost(Number(data.allTotal), currency, fxRate) : '—';
+      const gaugeLabelMode = readDashboardLabelMode() || (prefs.totalLabelMode === 'value' || prefs.totalLabelMode === 'combo' || prefs.totalLabelMode === 'range' ? prefs.totalLabelMode : 'range');
+      const gaugeAmountMode = readDashboardAmountMode() || prefs.totalAmountMode || 'usage';
       const gaugeInnerMin = Number.isFinite(Number(prefs.gaugeInnerMin)) ? Number(prefs.gaugeInnerMin) : DEFAULT_PREFS.gaugeInnerMin;
       const gaugeInnerCap = prefs.gaugeInnerCap === null || prefs.gaugeInnerCap === undefined ? null : (Number.isFinite(Number(prefs.gaugeInnerCap)) ? Number(prefs.gaugeInnerCap) : null);
       const gaugeOuterMin = Number.isFinite(Number(prefs.gaugeOuterMin)) ? Number(prefs.gaugeOuterMin) : DEFAULT_PREFS.gaugeOuterMin;
       const gaugeOuterCap = prefs.gaugeOuterCap === null || prefs.gaugeOuterCap === undefined ? null : (Number.isFinite(Number(prefs.gaugeOuterCap)) ? Number(prefs.gaugeOuterCap) : null);
-      const ringRange = autoRange(periodTotal || 0, gaugeInnerCap, gaugeInnerMin, 'inner');
-      const ringFrac = periodTotal ? Math.max(0, periodTotal / ringRange) : 0;
-      const balanceRange = autoRange(balanceNum || 0, gaugeOuterCap, gaugeOuterMin, 'outer');
+      const gaugeInnerValue = periodTotal || 0;
+      const ringRange = autoRange(gaugeInnerValue, gaugeInnerCap, gaugeInnerMin, 'inner', true);
+      const ringFrac = gaugeInnerValue ? Math.max(0, gaugeInnerValue / ringRange) : 0;
+      const balanceRange = autoRange(balanceNum || 0, gaugeOuterCap, gaugeOuterMin, 'outer', true);
       const balanceFrac = balanceNum ? Math.max(0, balanceNum / balanceRange) : 0;
       const balanceOver = balanceNum !== null && balanceNum > balanceRange + 1e-9;
-      const moneySym = moneySymbol(currency);
+      const innerLabelText = rangeLabelText(gaugeLabelMode, gaugeInnerValue, ringRange, currency, fxRate);
+      const outerLabelText = rangeLabelText(gaugeLabelMode, balanceNum || 0, balanceRange, currency, fxRate);
+      const gaugeRightText = (sessionSummary && gaugeLabelMode !== 'value' && gaugeLabelMode !== 'combo')
+        ? rightAmountText(gaugeAmountMode, { usage: gaugeInnerValue, totalUsage: sessionAllTotal || 0, totalBalance: balanceNum || 0, balance: balanceNum || 0 }, currency, fxRate)
+        : '';
       const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, background: 'rgba(128,128,128,.10)' } },
         [['all', '全部'], ['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => { periodTouched.current = true; setPeriod(id); }, style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: 'pointer', color: 'inherit', background: period === id ? 'rgba(128,128,128,.28)' : 'transparent' } }, label)));
       const currencyTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, background: 'rgba(128,128,128,.10)' } },
         [['CNY', '¥ 人民币'], ['USD', '$ 美元']].map(([id, label]) => h('button', { key: id, type: 'button', disabled: currencyBusy, onClick: () => changeCurrency(id), style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: currencyBusy ? 'default' : 'pointer', opacity: currencyBusy ? 0.6 : 1, color: 'inherit', background: currency === id ? 'rgba(128,128,128,.28)' : 'transparent' } }, label)));
       const toolbar = h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 } }, periodTabs, currencyTabs);
 
-      const top = h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.75 } }, '只读统计：点击会话展开它的全部消息用量。大表盘是总用量图标的放大版（外圈 = 账号总余额，内圈 = 本周期全部会话用量），量程用表盘右上角的「设置」单独调整。');
-      const ringCard = h('div', { style: { ...cardStyle, position: 'relative', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto', padding: '16px 16px 10px', marginBottom: 4 } },
+      const top = h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.75 } }, '只读统计：大表盘与底部总用量图标一致（当前会话所选周期用量 + 账号余额，标签/金额模式也跟随）；量程用表盘右上角「设置」单独调整。下方列表展示每个会话的用量。');
+      const ringCard = h('div', { style: { ...cardStyle, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto', gap: 14, flexWrap: 'wrap', padding: '18px 48px 12px 16px', marginBottom: 4 } },
         h('button', { type: 'button', onClick: () => setGaugeOpen(true), style: { position: 'absolute', top: 8, right: 8, border: '1px solid rgba(128,128,128,.35)', background: 'transparent', color: 'inherit', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer', opacity: 0.85 } }, '设置'),
-        h(DualGauge, { innerFrac: ringFrac, outerFrac: balanceFrac, innerRed: ringFrac > 0.75, outerToneName: balanceOver ? 'over' : 'normal', text: periodText, label: period === 'all' ? '全部' : '最近' + periodLabel(period), periodTag: periodTagChar(period) }),
-        h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'center', fontSize: 11, opacity: 0.68, marginTop: 4 } },
-          h('span', null, '内圈量程 ' + moneySym + fmtRange(ringRange, currency, fxRate)),
-          h('span', null, '外圈量程 ' + moneySym + fmtRange(balanceRange, currency, fxRate))),
-        h('div', { style: { fontSize: 10.5, opacity: 0.55, marginTop: 2 } }, '外圈 = 账号总余额' + (balanceNum !== null ? ' ' + balance : '')));
+        h(DualGauge, { innerFrac: ringFrac, outerFrac: balanceFrac, innerRed: ringFrac > 0.75, outerToneName: balanceOver ? 'over' : 'normal', innerLabel: innerLabelText, outerLabel: outerLabelText, periodTag: periodTagChar(period), currency }),
+        gaugeRightText ? h('div', { style: { fontSize: 20, fontWeight: 650, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } }, gaugeRightText) : null);
       const cards = h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 4, alignItems: 'stretch' } },
         ringCard,
         h('div', { style: { ...cardStyle, flex: '1 1 180px' } },
@@ -1007,7 +1058,7 @@ window.__ModuleLoader__.load({
         setOuterCapVal(capText(base.gaugeOuterCap ?? DEFAULT_PREFS.gaugeOuterCap));
       }, [base.gaugeInnerMin, base.gaugeInnerCap, base.gaugeOuterMin, base.gaugeOuterCap]);
       async function save() {
-        const inner = parseRingRange(innerMinVal, innerCapVal, '内圈', 'inner');
+        const inner = parseRingRange(innerMinVal, innerCapVal, '内圈', 'outer');
         if (inner.error) { setNote(inner.error); return; }
         const outer = parseRingRange(outerMinVal, outerCapVal, '外圈', 'outer');
         if (outer.error) { setNote(outer.error); return; }
@@ -1026,11 +1077,11 @@ window.__ModuleLoader__.load({
               h('div', { className: 'uc-title' }, '总量表设置'),
               h('div', { className: 'uc-sub' }, '用量页大表盘（总用量图标放大版）的量程')),
             h('button', { type: 'button', className: 'uc-close', onClick: onClose, 'aria-label': '关闭', style: { marginLeft: 'auto' } }, '×')),
-          h('div', { className: 'uc-hint', style: { marginTop: 0 } }, '大表盘：内圈 = 一日/一周/一月全部会话合计用量，外圈 = 账号总余额。内圈/外圈最大值留空 = 无上限（默认无上限）。'),
+          h('div', { className: 'uc-hint', style: { marginTop: 0 } }, '大表盘 = 当前会话所选周期用量（内圈）+ 账号总余额（外圈），与底部总用量图标一致；内外圈都按 1、5、10、15… 取量程，最大值留空 = 无上限。'),
           h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '内圈'),
             h('span', { className: 'uc-lbl' }, '最小值'),
-            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 0.25, value: innerMinVal, onChange: (e) => setInnerMinVal(e.target.value) }),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 5, value: innerMinVal, onChange: (e) => setInnerMinVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '最大值'),
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0.25, step: 'any', value: innerCapVal, placeholder: '留空 = 无上限', onChange: (e) => setInnerCapVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '元')),
@@ -1041,7 +1092,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'uc-lbl' }, '最大值'),
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 'any', value: outerCapVal, placeholder: '留空 = 无上限', onChange: (e) => setOuterCapVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '元')),
-          h('div', { className: 'uc-hint' }, note || '内圈最小值 0.25 / 0.5 / 1、2、3…；外圈最小值 1、5、10、15…；最大值留空表示无上限，否则需不小于最小值；输入按人民币。'),
+          h('div', { className: 'uc-hint' }, note || '内圈/外圈最小值都取 1、5、10、15…（5 元一档）；最大值留空表示无上限，否则需不小于最小值；输入按人民币。'),
           h('div', { className: 'uc-settings-actions' },
             h('button', { type: 'button', className: 'uc-save', onClick: onClose }, '取消'),
             h('button', { type: 'button', className: 'uc-save', disabled: busy, onClick: save }, busy ? '保存中…' : '保存'))));
@@ -1284,8 +1335,12 @@ window.__ModuleLoader__.load({
       }, [totalMode, sessionId, messageId, messageTime, messageCost, totalUsage, st.balanceKnown, st.balance, prefs.period]);
 
       useEffect(() => {
-        if (totalMode) writeDashboardPeriod(prefs.period);
-      }, [totalMode, prefs.period]);
+        if (!totalMode) return;
+        writeDashboardPeriod(prefs.period);
+        writeStoredChoice(DASHBOARD_LABEL_KEY, prefs.totalLabelMode, DASHBOARD_LABEL_VALUES);
+        writeStoredChoice(DASHBOARD_AMOUNT_KEY, prefs.totalAmountMode, DASHBOARD_AMOUNT_VALUES);
+        writeLastSessionId(sessionId);
+      }, [totalMode, prefs.period, prefs.totalLabelMode, prefs.totalAmountMode, sessionId]);
       useEffect(() => {
         if (!open && !settingsOpen) return;
         fetchOverview(true);
