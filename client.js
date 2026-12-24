@@ -1708,14 +1708,10 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
+        // 清理 1.22.0 注入过的 dock 换行样式，恢复 DSH 输入区原始排版。
         if (typeof document !== 'undefined') {
-          let dockStyle = document.getElementById('dsh-usage-cost-dock-style');
-          if (!dockStyle) {
-            dockStyle = document.createElement('style');
-            dockStyle.id = 'dsh-usage-cost-dock-style';
-            document.head.appendChild(dockStyle);
-          }
-          dockStyle.textContent = 'div[class*="_dock"]:has([data-dsh-usage-cost="total"]) { flex-wrap: wrap !important; row-gap: 4px !important; }';
+          const staleDockStyle = document.getElementById('dsh-usage-cost-dock-style');
+          if (staleDockStyle) staleDockStyle.remove();
         }
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock', id: 'usage-cost', order: 2,
