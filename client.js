@@ -1708,6 +1708,15 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
+        if (typeof document !== 'undefined') {
+          let dockStyle = document.getElementById('dsh-usage-cost-dock-style');
+          if (!dockStyle) {
+            dockStyle = document.createElement('style');
+            dockStyle.id = 'dsh-usage-cost-dock-style';
+            document.head.appendChild(dockStyle);
+          }
+          dockStyle.textContent = 'div[class*="_dock"]:has([data-dsh-usage-cost="total"]) { flex-wrap: wrap !important; row-gap: 4px !important; }';
+        }
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock', id: 'usage-cost', order: 2,
         }, UsageCostPill));
