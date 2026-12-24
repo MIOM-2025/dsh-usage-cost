@@ -51,15 +51,19 @@ const DEFAULT_PREFS = {
   gaugeInnerMin: 1, gaugeInnerCap: null,
   gaugeOuterMin: 1, gaugeOuterCap: null,
   messageInnerOrange: 10, messageInnerRed: 15, messageOuterOrange: 5, messageOuterRed: 2,
+  messageInnerFixed: null, messageOuterFixed: null, messageOverLabelMode: 'keepValue',
+  totalInnerFixed: null, totalOuterFixed: null, totalOverLabelMode: 'keepValue',
+  gaugeInnerFixed: null, gaugeOuterFixed: null, gaugeOverLabelMode: 'keepValue',
   totalInnerOrange: 10, totalInnerRed: 15, totalOuterOrange: 5, totalOuterRed: 2,
   gaugeInnerOrange: 10, gaugeInnerRed: 15, gaugeOuterOrange: 5, gaugeOuterRed: 2,
   period: 'all', currency: 'CNY',
 };
 const KIND_FIELDS = {
-  message: ['messageInnerMin', 'messageInnerCap', 'messageOuterMin', 'messageOuterCap', 'messageLabelMode', 'messageAmountMode', 'messageInnerOrange', 'messageInnerRed', 'messageOuterOrange', 'messageOuterRed'],
-  total: ['totalInnerMin', 'totalInnerCap', 'totalOuterMin', 'totalOuterCap', 'totalLabelMode', 'totalAmountMode', 'period', 'totalInnerOrange', 'totalInnerRed', 'totalOuterOrange', 'totalOuterRed'],
-  gauge: ['gaugeInnerMin', 'gaugeInnerCap', 'gaugeOuterMin', 'gaugeOuterCap', 'gaugeInnerOrange', 'gaugeInnerRed', 'gaugeOuterOrange', 'gaugeOuterRed'],
+  message: ['messageInnerMin', 'messageInnerCap', 'messageOuterMin', 'messageOuterCap', 'messageInnerFixed', 'messageOuterFixed', 'messageLabelMode', 'messageAmountMode', 'messageOverLabelMode', 'messageInnerOrange', 'messageInnerRed', 'messageOuterOrange', 'messageOuterRed'],
+  total: ['totalInnerMin', 'totalInnerCap', 'totalOuterMin', 'totalOuterCap', 'totalInnerFixed', 'totalOuterFixed', 'totalLabelMode', 'totalAmountMode', 'period', 'totalOverLabelMode', 'totalInnerOrange', 'totalInnerRed', 'totalOuterOrange', 'totalOuterRed'],
+  gauge: ['gaugeInnerMin', 'gaugeInnerCap', 'gaugeOuterMin', 'gaugeOuterCap', 'gaugeInnerFixed', 'gaugeOuterFixed', 'gaugeOverLabelMode', 'gaugeInnerOrange', 'gaugeInnerRed', 'gaugeOuterOrange', 'gaugeOuterRed'],
 };
+const OVER_LABEL_MODES = new Set(['keepRange', 'keepValue', 'rangePlusExcess']);
 const LABEL_MODES = new Set(['range', 'value', 'snapshot', 'combo']);
 const AMOUNT_MODES = new Set([
   'usage', 'totalUsage', 'totalBalance', 'balance',
@@ -134,6 +138,27 @@ function normalizePrefs(raw, base) {
   const messageTone = toneThresholds('message');
   const totalTone = toneThresholds('total');
   const gaugeTone = toneThresholds('gauge');
+  const fixedOf = (input, min) => {
+    if (input === null || input === '') return null;
+    if (input === undefined) return undefined;
+    const n = Number(input);
+    return Number.isFinite(n) && n >= min ? n : undefined;
+  };
+  const readFixed = (key, min) => {
+    if (Object.prototype.hasOwnProperty.call(src, key)) {
+      const value = fixedOf(src[key], min);
+      if (value !== undefined) return value;
+    }
+    const baseValue = fixedOf(b[key], min);
+    return baseValue !== undefined ? baseValue : null;
+  };
+  const messageInnerFixed = readFixed('messageInnerFixed', messageInner.min);
+  const messageOuterFixed = readFixed('messageOuterFixed', messageOuter.min);
+  const totalInnerFixed = readFixed('totalInnerFixed', totalInner.min);
+  const totalOuterFixed = readFixed('totalOuterFixed', totalOuter.min);
+  const gaugeInnerFixed = readFixed('gaugeInnerFixed', gaugeInner.min);
+  const gaugeOuterFixed = readFixed('gaugeOuterFixed', gaugeOuter.min);
+  const overMode = (key) => OVER_LABEL_MODES.has(src[key]) ? src[key] : (OVER_LABEL_MODES.has(b[key]) ? b[key] : 'keepValue');
   const legacyLabel = LABEL_MODES.has(src.labelMode) ? src.labelMode : undefined;
   const legacyAmount = AMOUNT_MODES.has(src.amountMode) ? src.amountMode : undefined;
   const label = (key) => LABEL_MODES.has(src[key]) ? src[key] : (legacyLabel || b[key]);
@@ -147,6 +172,9 @@ function normalizePrefs(raw, base) {
     totalLabelMode: label('totalLabelMode') === 'snapshot' ? 'value' : label('totalLabelMode'), totalAmountMode: amount('totalAmountMode'),
     gaugeInnerMin: gaugeInner.min, gaugeInnerCap: gaugeInner.cap,
     gaugeOuterMin: gaugeOuter.min, gaugeOuterCap: gaugeOuter.cap,
+    messageInnerFixed: messageInnerFixed, messageOuterFixed: messageOuterFixed, messageOverLabelMode: overMode('messageOverLabelMode'),
+    totalInnerFixed: totalInnerFixed, totalOuterFixed: totalOuterFixed, totalOverLabelMode: overMode('totalOverLabelMode'),
+    gaugeInnerFixed: gaugeInnerFixed, gaugeOuterFixed: gaugeOuterFixed, gaugeOverLabelMode: overMode('gaugeOverLabelMode'),
     messageInnerOrange: messageTone.innerOrange, messageInnerRed: messageTone.innerRed,
     messageOuterOrange: messageTone.outerOrange, messageOuterRed: messageTone.outerRed,
     totalInnerOrange: totalTone.innerOrange, totalInnerRed: totalTone.innerRed,

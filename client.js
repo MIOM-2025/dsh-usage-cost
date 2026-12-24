@@ -180,7 +180,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- per-session display preferences ----------
-    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 100, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', gaugeInnerMin: 1, gaugeInnerCap: null, gaugeOuterMin: 1, gaugeOuterCap: null, messageInnerOrange: 10, messageInnerRed: 15, messageOuterOrange: 5, messageOuterRed: 2, totalInnerOrange: 10, totalInnerRed: 15, totalOuterOrange: 5, totalOuterRed: 2, gaugeInnerOrange: 10, gaugeInnerRed: 15, gaugeOuterOrange: 5, gaugeOuterRed: 2, period: 'all', currency: 'CNY' };
+    const DEFAULT_PREFS = { messageInnerMin: 0.25, messageInnerCap: 5, messageOuterMin: 1, messageOuterCap: 100, messageLabelMode: 'range', messageAmountMode: 'usage', totalInnerMin: 0.25, totalInnerCap: 100, totalOuterMin: 1, totalOuterCap: 100, totalLabelMode: 'range', totalAmountMode: 'usage', gaugeInnerMin: 1, gaugeInnerCap: null, gaugeOuterMin: 1, gaugeOuterCap: null, messageInnerOrange: 10, messageInnerRed: 15, messageOuterOrange: 5, messageOuterRed: 2, messageInnerFixed: null, messageOuterFixed: null, messageOverLabelMode: 'keepValue', totalInnerFixed: null, totalOuterFixed: null, totalOverLabelMode: 'keepValue', gaugeInnerFixed: null, gaugeOuterFixed: null, gaugeOverLabelMode: 'keepValue', totalInnerOrange: 10, totalInnerRed: 15, totalOuterOrange: 5, totalOuterRed: 2, gaugeInnerOrange: 10, gaugeInnerRed: 15, gaugeOuterOrange: 5, gaugeOuterRed: 2, period: 'all', currency: 'CNY' };
     const prefsStore = { data: new Map(), listeners: new Map(), inflight: new Map() };
 
     function notifyPrefs(sessionId) {
@@ -301,6 +301,11 @@ window.__ModuleLoader__.load({
       if (n >= 5 && Math.abs(n / 5 - Math.round(n / 5)) < 1e-9) return Math.round(n);
       return undefined;
     }
+    function rangeFor(value, cap, min, ring, forceOuter, fixed) {
+      const f = Number(fixed);
+      if (fixed !== null && fixed !== undefined && fixed !== '' && Number.isFinite(f) && f >= Number(min)) return f;
+      return autoRange(value, cap, min, ring, forceOuter);
+    }
     function autoRange(value, cap, min, ring, forceOuter) {
       const isOuter = ring === 'outer' || forceOuter === true;
       const floor = isOuter ? 1 : 0.25;
@@ -349,6 +354,14 @@ window.__ModuleLoader__.load({
       return { min: minValue, cap: capValue };
     }
     function capText(v) { return v === null || v === undefined ? '' : String(v); }
+    function parseFixedRange(text, min, label) {
+      const raw = text === null || text === undefined ? '' : String(text).trim();
+      if (raw === '') return { fixed: null };
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n <= 0) return { error: label + '固定量程需要是正数，或留空自动' };
+      if (n < min) return { error: label + '固定量程不能小于最小值' };
+      return { fixed: n };
+    }
     function parseToneThresholds(innerOrangeText, innerRedText, outerOrangeText, outerRedText) {
       if ([innerOrangeText, innerRedText, outerOrangeText, outerRedText].some((v) => v === null || v === undefined || String(v).trim() === '')) {
         return { error: '颜色阈值不能为空' };
@@ -533,6 +546,14 @@ window.__ModuleLoader__.load({
       return fmtCost(value, currency, rate);
     }
 
+    function overRangeText(mode, value, range, overMode, currency, rate) {
+      const v = Number(value) || 0;
+      const r = Number(range) || 0;
+      if (!(v > r + 1e-9)) return rangeLabelText(mode, v, r, currency, rate);
+      if (overMode === 'keepRange') return rangeLabelText('range', v, r, currency, rate);
+      if (overMode === 'rangePlusExcess') return moneySymbol(currency) + fmtRange(r, currency, rate) + ' + 超 ' + fmtCost(Math.max(0, v - r), currency, rate);
+      return fmtCost(v, currency, rate);
+    }
     function rightAmountText(mode, vals, currency, rate) {
       const one = (kind) => {
         if (kind === 'usage') return fmtCost(vals.usage, currency, rate);
@@ -857,10 +878,13 @@ window.__ModuleLoader__.load({
       const gaugeInnerCap = prefs.gaugeInnerCap === null || prefs.gaugeInnerCap === undefined ? null : (Number.isFinite(Number(prefs.gaugeInnerCap)) ? Number(prefs.gaugeInnerCap) : null);
       const gaugeOuterMin = Number.isFinite(Number(prefs.gaugeOuterMin)) ? Number(prefs.gaugeOuterMin) : DEFAULT_PREFS.gaugeOuterMin;
       const gaugeOuterCap = prefs.gaugeOuterCap === null || prefs.gaugeOuterCap === undefined ? null : (Number.isFinite(Number(prefs.gaugeOuterCap)) ? Number(prefs.gaugeOuterCap) : null);
+      const gaugeInnerFixed = prefs.gaugeInnerFixed;
+      const gaugeOuterFixed = prefs.gaugeOuterFixed;
+      const gaugeOverLabelMode = prefs.gaugeOverLabelMode || 'keepValue';
       const gaugeInnerValue = periodTotal || 0;
-      const ringRange = autoRange(gaugeInnerValue, gaugeInnerCap, gaugeInnerMin, 'inner', true);
+      const ringRange = rangeFor(gaugeInnerValue, gaugeInnerCap, gaugeInnerMin, 'inner', true, gaugeInnerFixed);
       const ringFrac = gaugeInnerValue ? Math.max(0, gaugeInnerValue / ringRange) : 0;
-      const balanceRange = autoRange(balanceNum || 0, gaugeOuterCap, gaugeOuterMin, 'outer', true);
+      const balanceRange = rangeFor(balanceNum || 0, gaugeOuterCap, gaugeOuterMin, 'outer', true, gaugeOuterFixed);
       const balanceFrac = balanceNum ? Math.max(0, balanceNum / balanceRange) : 0;
       const balanceOver = balanceNum !== null && balanceNum > balanceRange + 1e-9;
       const gaugeInnerOrange = Number.isFinite(Number(prefs.gaugeInnerOrange)) ? Number(prefs.gaugeInnerOrange) : DEFAULT_PREFS.gaugeInnerOrange;
@@ -869,8 +893,8 @@ window.__ModuleLoader__.load({
       const gaugeOuterRedThreshold = Number.isFinite(Number(prefs.gaugeOuterRed)) ? Number(prefs.gaugeOuterRed) : DEFAULT_PREFS.gaugeOuterRed;
       const gaugeInnerTone = innerToneNameFor(gaugeInnerValue, gaugeInnerOrange, gaugeInnerRedThreshold);
       const gaugeOuterTone = outerToneNameFor(balanceNum, gaugeOuterOrange, gaugeOuterRedThreshold, balanceOver);
-      const innerLabelText = periodTotal === null ? '计算中…' : rangeLabelText('combo', gaugeInnerValue, ringRange, currency, fxRate);
-      const outerLabelText = balanceNum === null ? '余额加载中…' : rangeLabelText('combo', balanceNum, balanceRange, currency, fxRate);
+      const innerLabelText = periodTotal === null ? '计算中…' : overRangeText('combo', gaugeInnerValue, ringRange, gaugeOverLabelMode, currency, fxRate);
+      const outerLabelText = balanceNum === null ? '余额加载中…' : overRangeText('combo', balanceNum, balanceRange, gaugeOverLabelMode, currency, fxRate);
       const periodTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, background: 'rgba(128,128,128,.10)' } },
         [['all', '全部'], ['day', '一日'], ['week', '一周'], ['month', '一月']].map(([id, label]) => h('button', { key: id, type: 'button', onClick: () => { periodTouched.current = true; setPeriod(id); }, style: { border: 0, borderRadius: 8, padding: '5px 12px', font: 'inherit', fontSize: 12, cursor: 'pointer', color: 'inherit', background: period === id ? 'rgba(128,128,128,.28)' : 'transparent' } }, label)));
       const currencyTabs = h('div', { style: { display: 'inline-flex', gap: 2, border: '1px solid rgba(128,128,128,.3)', borderRadius: 10, padding: 3, background: 'rgba(128,128,128,.10)' } },
@@ -1005,9 +1029,11 @@ window.__ModuleLoader__.load({
       const innerMin = isTotal ? prefs.totalInnerMin : prefs.messageInnerMin;
       const outerCap = isTotal ? prefs.totalOuterCap : prefs.messageOuterCap;
       const outerMin = isTotal ? prefs.totalOuterMin : prefs.messageOuterMin;
-      const innerRange = autoRange(viewCost, innerCap, innerMin, 'inner');
-      const sessionRange = autoRange(effectiveSessionTotal, innerCap, innerMin, 'inner');
-      const balanceRange = autoRange(balance, outerCap, outerMin, 'outer');
+      const innerFixed = isTotal ? prefs.totalInnerFixed : prefs.messageInnerFixed;
+      const outerFixed = isTotal ? prefs.totalOuterFixed : prefs.messageOuterFixed;
+      const innerRange = rangeFor(viewCost, innerCap, innerMin, 'inner', false, innerFixed);
+      const sessionRange = rangeFor(effectiveSessionTotal, innerCap, innerMin, 'inner', false, innerFixed);
+      const balanceRange = rangeFor(balance, outerCap, outerMin, 'outer', false, outerFixed);
       const kindTone = isTotal ? 'total' : 'message';
       const thresholdNum = (key, def) => Number.isFinite(Number(prefs[key])) ? Number(prefs[key]) : def;
       const innerTone = innerToneNameFor(viewCost,
@@ -1102,6 +1128,8 @@ window.__ModuleLoader__.load({
 
     function GaugeSettings({ prefs, onClose }) {
       const base = prefs || DEFAULT_PREFS;
+      const baseInnerFixed = base.gaugeInnerFixed;
+      const baseOuterFixed = base.gaugeOuterFixed;
       const baseInnerOrange = Number.isFinite(Number(base.gaugeInnerOrange)) ? Number(base.gaugeInnerOrange) : DEFAULT_PREFS.gaugeInnerOrange;
       const baseInnerRed = Number.isFinite(Number(base.gaugeInnerRed)) ? Number(base.gaugeInnerRed) : DEFAULT_PREFS.gaugeInnerRed;
       const baseOuterOrange = Number.isFinite(Number(base.gaugeOuterOrange)) ? Number(base.gaugeOuterOrange) : DEFAULT_PREFS.gaugeOuterOrange;
@@ -1110,6 +1138,9 @@ window.__ModuleLoader__.load({
       const [innerCapVal, setInnerCapVal] = useState(capText(base.gaugeInnerCap ?? DEFAULT_PREFS.gaugeInnerCap));
       const [outerMinVal, setOuterMinVal] = useState(String(base.gaugeOuterMin ?? DEFAULT_PREFS.gaugeOuterMin));
       const [outerCapVal, setOuterCapVal] = useState(capText(base.gaugeOuterCap ?? DEFAULT_PREFS.gaugeOuterCap));
+      const [innerFixedVal, setInnerFixedVal] = useState(capText(baseInnerFixed));
+      const [outerFixedVal, setOuterFixedVal] = useState(capText(baseOuterFixed));
+      const [overLabelMode, setOverLabelMode] = useState(base.gaugeOverLabelMode || 'keepValue');
       const [innerOrangeVal, setInnerOrangeVal] = useState(String(baseInnerOrange));
       const [innerRedVal, setInnerRedVal] = useState(String(baseInnerRed));
       const [outerOrangeVal, setOuterOrangeVal] = useState(String(baseOuterOrange));
@@ -1121,21 +1152,28 @@ window.__ModuleLoader__.load({
         setInnerCapVal(capText(base.gaugeInnerCap ?? DEFAULT_PREFS.gaugeInnerCap));
         setOuterMinVal(String(base.gaugeOuterMin ?? DEFAULT_PREFS.gaugeOuterMin));
         setOuterCapVal(capText(base.gaugeOuterCap ?? DEFAULT_PREFS.gaugeOuterCap));
+        setInnerFixedVal(capText(baseInnerFixed));
+        setOuterFixedVal(capText(baseOuterFixed));
+        setOverLabelMode(base.gaugeOverLabelMode || 'keepValue');
         setInnerOrangeVal(String(baseInnerOrange));
         setInnerRedVal(String(baseInnerRed));
         setOuterOrangeVal(String(baseOuterOrange));
         setOuterRedVal(String(baseOuterRed));
-      }, [base.gaugeInnerMin, base.gaugeInnerCap, base.gaugeOuterMin, base.gaugeOuterCap, baseInnerOrange, baseInnerRed, baseOuterOrange, baseOuterRed]);
+      }, [base.gaugeInnerMin, base.gaugeInnerCap, base.gaugeOuterMin, base.gaugeOuterCap, baseInnerFixed, baseOuterFixed, base.gaugeOverLabelMode, baseInnerOrange, baseInnerRed, baseOuterOrange, baseOuterRed]);
       async function save() {
         const inner = parseRingRange(innerMinVal, innerCapVal, '内圈', 'outer');
         if (inner.error) { setNote(inner.error); return; }
         const outer = parseRingRange(outerMinVal, outerCapVal, '外圈', 'outer');
         if (outer.error) { setNote(outer.error); return; }
+        const innerFixed = parseFixedRange(innerFixedVal, inner.min, '内圈');
+        if (innerFixed.error) { setNote(innerFixed.error); return; }
+        const outerFixed = parseFixedRange(outerFixedVal, outer.min, '外圈');
+        if (outerFixed.error) { setNote(outerFixed.error); return; }
         const tones = parseToneThresholds(innerOrangeVal, innerRedVal, outerOrangeVal, outerRedVal);
         if (tones.error) { setNote(tones.error); return; }
         setBusy(true); setNote('');
         try {
-          await savePrefs('', { ...base, gaugeInnerMin: inner.min, gaugeInnerCap: inner.cap, gaugeOuterMin: outer.min, gaugeOuterCap: outer.cap, gaugeInnerOrange: tones.innerOrange, gaugeInnerRed: tones.innerRed, gaugeOuterOrange: tones.outerOrange, gaugeOuterRed: tones.outerRed }, 'global', 'gauge');
+          await savePrefs('', { ...base, gaugeInnerMin: inner.min, gaugeInnerCap: inner.cap, gaugeOuterMin: outer.min, gaugeOuterCap: outer.cap, gaugeInnerFixed: innerFixed.fixed, gaugeOuterFixed: outerFixed.fixed, gaugeOverLabelMode: overLabelMode, gaugeInnerOrange: tones.innerOrange, gaugeInnerRed: tones.innerRed, gaugeOuterOrange: tones.outerOrange, gaugeOuterRed: tones.outerRed }, 'global', 'gauge');
           onClose();
         } catch (err) { setNote('保存失败：' + String((err && err.message) || err)); }
         finally { setBusy(false); }
@@ -1164,6 +1202,19 @@ window.__ModuleLoader__.load({
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 'any', value: outerCapVal, placeholder: '留空 = 无上限', onChange: (e) => setOuterCapVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '元')),
           h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '固定量程'),
+            h('span', { className: 'uc-lbl' }, '内圈'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0, step: 'any', value: innerFixedVal, placeholder: '自动', onChange: (e) => setInnerFixedVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '元，外圈'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0, step: 'any', value: outerFixedVal, placeholder: '自动', onChange: (e) => setOuterFixedVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '元（留空=自动）')),
+          h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '超量程时'),
+            h('select', { style: { height: 30, borderRadius: 8, border: '1px solid #2a2b30', background: '#202125', color: '#e7e8ea', font: 'inherit', fontSize: 12.5, padding: '0 8px' }, value: overLabelMode, onChange: (e) => setOverLabelMode(e.target.value) },
+              h('option', { value: 'keepRange' }, '保留量程'),
+              h('option', { value: 'keepValue' }, '显示金额'),
+              h('option', { value: 'rangePlusExcess' }, '量程 + 超出金额'))),
+          h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '内圈变色'),
             h('span', { className: 'uc-lbl' }, '超'),
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0, step: 'any', value: innerOrangeVal, onChange: (e) => setInnerOrangeVal(e.target.value) }),
@@ -1177,7 +1228,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'uc-lbl' }, '元变橙，≤'),
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0, step: 'any', value: outerRedVal, onChange: (e) => setOuterRedVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '元变红')),
-          h('div', { className: 'uc-hint' }, note || '内外圈最小值都取 1、5、10、15…；最大值留空无上限。颜色阈值按人民币：内圈超过橙/红阈值变橙/红；外圈余额≤橙/红阈值变橙/红。'),
+          h('div', { className: 'uc-hint' }, note || '内外圈最小值都取 1、5、10、15…；最大值留空无上限。颜色阈值按人民币：内圈超过橙/红阈值变橙/红；外圈余额≤橙/红阈值变橙/红。固定量程留空=自动；超量程时可保留量程/显示金额/量程+超出。'),
           h('div', { className: 'uc-settings-actions' },
             h('button', { type: 'button', className: 'uc-save', onClick: onClose }, '取消'),
             h('button', { type: 'button', className: 'uc-save', disabled: busy, onClick: save }, busy ? '保存中…' : '保存'))));
@@ -1200,10 +1251,16 @@ window.__ModuleLoader__.load({
       const baseInnerRed = toneNum(tonePrefix + 'InnerRed', DEFAULT_PREFS[tonePrefix + 'InnerRed']);
       const baseOuterOrange = toneNum(tonePrefix + 'OuterOrange', DEFAULT_PREFS[tonePrefix + 'OuterOrange']);
       const baseOuterRed = toneNum(tonePrefix + 'OuterRed', DEFAULT_PREFS[tonePrefix + 'OuterRed']);
+      const baseInnerFixed = base[tonePrefix + 'InnerFixed'];
+      const baseOuterFixed = base[tonePrefix + 'OuterFixed'];
+      const baseOverLabelMode = base[tonePrefix + 'OverLabelMode'] || 'keepValue';
       const [innerMinVal, setInnerMinVal] = useState(String(baseInnerMin));
       const [innerCapVal, setInnerCapVal] = useState(capText(baseInnerCap));
       const [outerMinVal, setOuterMinVal] = useState(String(baseOuterMin));
       const [outerCapVal, setOuterCapVal] = useState(capText(baseOuterCap));
+      const [innerFixedVal, setInnerFixedVal] = useState(capText(baseInnerFixed));
+      const [outerFixedVal, setOuterFixedVal] = useState(capText(baseOuterFixed));
+      const [overLabelMode, setOverLabelMode] = useState(baseOverLabelMode);
       const [innerOrangeVal, setInnerOrangeVal] = useState(String(baseInnerOrange));
       const [innerRedVal, setInnerRedVal] = useState(String(baseInnerRed));
       const [outerOrangeVal, setOuterOrangeVal] = useState(String(baseOuterOrange));
@@ -1218,6 +1275,9 @@ window.__ModuleLoader__.load({
         setInnerCapVal(capText(baseInnerCap));
         setOuterMinVal(String(baseOuterMin));
         setOuterCapVal(capText(baseOuterCap));
+        setInnerFixedVal(capText(baseInnerFixed));
+        setOuterFixedVal(capText(baseOuterFixed));
+        setOverLabelMode(baseOverLabelMode);
         setInnerOrangeVal(String(baseInnerOrange));
         setInnerRedVal(String(baseInnerRed));
         setOuterOrangeVal(String(baseOuterOrange));
@@ -1225,12 +1285,16 @@ window.__ModuleLoader__.load({
         setLabelMode(baseLabel);
         setAmountMode(baseAmount);
         setPeriod(base.period);
-      }, [isTotal, baseInnerMin, baseInnerCap, baseOuterMin, baseOuterCap, baseLabel, baseAmount, base.period, baseInnerOrange, baseInnerRed, baseOuterOrange, baseOuterRed]);
+      }, [isTotal, baseInnerMin, baseInnerCap, baseOuterMin, baseOuterCap, baseInnerFixed, baseOuterFixed, baseOverLabelMode, baseLabel, baseAmount, base.period, baseInnerOrange, baseInnerRed, baseOuterOrange, baseOuterRed]);
       function buildSettings(currencyValue) {
         const inner = parseRingRange(innerMinVal, innerCapVal, '内圈', 'inner');
         if (inner.error) return inner;
         const outer = parseRingRange(outerMinVal, outerCapVal, '外圈', 'outer');
         if (outer.error) return outer;
+        const innerFixed = parseFixedRange(innerFixedVal, inner.min, '内圈');
+        if (innerFixed.error) return innerFixed;
+        const outerFixed = parseFixedRange(outerFixedVal, outer.min, '外圈');
+        if (outerFixed.error) return outerFixed;
         const tones = parseToneThresholds(innerOrangeVal, innerRedVal, outerOrangeVal, outerRedVal);
         if (tones.error) return tones;
         const settings = { ...base, currency: currencyValue };
@@ -1240,6 +1304,8 @@ window.__ModuleLoader__.load({
           settings.totalLabelMode = labelMode; settings.totalAmountMode = amountMode;
           settings.totalInnerOrange = tones.innerOrange; settings.totalInnerRed = tones.innerRed;
           settings.totalOuterOrange = tones.outerOrange; settings.totalOuterRed = tones.outerRed;
+          settings.totalInnerFixed = innerFixed.fixed; settings.totalOuterFixed = outerFixed.fixed;
+          settings.totalOverLabelMode = overLabelMode;
           settings.period = period;
         } else {
           settings.messageInnerMin = inner.min; settings.messageInnerCap = inner.cap;
@@ -1247,6 +1313,8 @@ window.__ModuleLoader__.load({
           settings.messageLabelMode = labelMode; settings.messageAmountMode = amountMode;
           settings.messageInnerOrange = tones.innerOrange; settings.messageInnerRed = tones.innerRed;
           settings.messageOuterOrange = tones.outerOrange; settings.messageOuterRed = tones.outerRed;
+          settings.messageInnerFixed = innerFixed.fixed; settings.messageOuterFixed = outerFixed.fixed;
+          settings.messageOverLabelMode = overLabelMode;
         }
         return { settings };
       }
@@ -1299,6 +1367,19 @@ window.__ModuleLoader__.load({
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 1, step: 'any', value: outerCapVal, placeholder: '留空 = 无上限', onChange: (e) => setOuterCapVal(e.target.value) }),
             h('span', { className: 'uc-lbl' }, '元')),
           h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '固定量程'),
+            h('span', { className: 'uc-lbl' }, '内圈'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0, step: 'any', value: innerFixedVal, placeholder: '自动', onChange: (e) => setInnerFixedVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '元，外圈'),
+            h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0, step: 'any', value: outerFixedVal, placeholder: '自动', onChange: (e) => setOuterFixedVal(e.target.value) }),
+            h('span', { className: 'uc-lbl' }, '元（留空=自动）')),
+          h('div', { className: 'uc-settings' },
+            h('span', { className: 'uc-lbl' }, '超量程时'),
+            h('select', { style: { height: 30, borderRadius: 8, border: '1px solid #2a2b30', background: '#202125', color: '#e7e8ea', font: 'inherit', fontSize: 12.5, padding: '0 8px' }, value: overLabelMode, onChange: (e) => setOverLabelMode(e.target.value) },
+              h('option', { value: 'keepRange' }, '保留量程'),
+              h('option', { value: 'keepValue' }, '显示金额'),
+              h('option', { value: 'rangePlusExcess' }, '量程 + 超出金额'))),
+          h('div', { className: 'uc-settings' },
             h('span', { className: 'uc-lbl' }, '内圈变色'),
             h('span', { className: 'uc-lbl' }, '超'),
             h('input', { className: 'uc-input uc-input-sm', type: 'number', min: 0, step: 'any', value: innerOrangeVal, onChange: (e) => setInnerOrangeVal(e.target.value) }),
@@ -1344,7 +1425,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'uc-drow' }, h('span', null, ''), h('span', null, '峰时 ' + fmtUnitPrice(PRICES.flash.hit[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.miss[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.flash.out[1], 'USD', fxRate))),
             h('div', { className: 'uc-drow' }, h('span', null, 'Pro'), h('span', null, '闲时 ' + fmtUnitPrice(PRICES.pro.hit[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.miss[0], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.out[0], 'USD', fxRate))),
             h('div', { className: 'uc-drow' }, h('span', null, ''), h('span', null, '峰时 ' + fmtUnitPrice(PRICES.pro.hit[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.miss[1], 'USD', fxRate) + ' / ' + fmtUnitPrice(PRICES.pro.out[1], 'USD', fxRate)))),
-          h('div', { className: 'uc-hint' }, note || '内圈最小值：0.25、0.5、1、2、3…；外圈最小值：1、5、10、15…（5 元一档）；最大值留空无上限。颜色阈值按人民币：内圈超过橙/红阈值变橙/红；外圈余额≤橙/红阈值变橙/红。周期和显示模式保存后生效。'),
+          h('div', { className: 'uc-hint' }, note || '内圈最小值：0.25、0.5、1、2、3…；外圈最小值：1、5、10、15…（5 元一档）；最大值留空无上限。颜色阈值按人民币：内圈超过橙/红阈值变橙/红；外圈余额≤橙/红阈值变橙/红。固定量程留空=自动；超量程时可保留量程/显示金额/量程+超出。周期和显示模式保存后生效。'),
           h('div', { className: 'uc-settings-actions' },
             h('button', { type: 'button', className: 'uc-save', onClick: onClose }, '取消'),
             h('button', { type: 'button', className: 'uc-save', disabled: busy, onClick: () => save('session') }, busy ? '保存中…' : '保存到本会话'),
@@ -1396,6 +1477,9 @@ window.__ModuleLoader__.load({
       const innerCap = totalMode ? prefs.totalInnerCap : prefs.messageInnerCap;
       const outerMin = totalMode ? prefs.totalOuterMin : prefs.messageOuterMin;
       const outerCap = totalMode ? prefs.totalOuterCap : prefs.messageOuterCap;
+      const innerFixed = totalMode ? prefs.totalInnerFixed : prefs.messageInnerFixed;
+      const outerFixed = totalMode ? prefs.totalOuterFixed : prefs.messageOuterFixed;
+      const overLabelMode = totalMode ? prefs.totalOverLabelMode : prefs.messageOverLabelMode;
       const chatHook = typeof useChat === 'function' ? useChat : function () { return 0; };
       const usageRows = chatHook((snapshot) => sessionRows(snapshot, currentModel), rowsEqual);
       // 每条可见消息的金额 = 该消息所在 turn 的全部模型调用之和（DSH 官方 usage 记录），不是单个 step。
@@ -1475,9 +1559,9 @@ window.__ModuleLoader__.load({
       const showBalance = useSnapshot
         ? (Number.isFinite(Number(messageSnapshot.balance)) ? Number(messageSnapshot.balance) : null)
         : (st.balanceKnown ? st.balance : null);
-      const innerRange = autoRange(showUsage, innerCap, innerMin, 'inner');
+      const innerRange = rangeFor(showUsage, innerCap, innerMin, 'inner', false, innerFixed);
       const outerValue = showBalance === null ? 0 : Math.max(0, showBalance);
-      const outerRange = autoRange(outerValue, outerCap, outerMin, 'outer');
+      const outerRange = rangeFor(outerValue, outerCap, outerMin, 'outer', false, outerFixed);
       const innerFrac = clamp01(showUsage / innerRange);
       const outerFrac = clamp01(outerValue / outerRange);
       const innerOrange = Number(totalMode ? prefs.totalInnerOrange : prefs.messageInnerOrange);
@@ -1491,8 +1575,8 @@ window.__ModuleLoader__.load({
         Number.isFinite(outerOrange) ? outerOrange : (totalMode ? DEFAULT_PREFS.totalOuterOrange : DEFAULT_PREFS.messageOuterOrange),
         Number.isFinite(outerRedThreshold) ? outerRedThreshold : (totalMode ? DEFAULT_PREFS.totalOuterRed : DEFAULT_PREFS.messageOuterRed),
         outerValue > outerRange + 1e-9);
-      const innerLabel = rangeLabelText(labelMode, showUsage, innerRange, currency, fxRate);
-      const outerLabel = rangeLabelText(labelMode, outerValue, outerRange, currency, fxRate);
+      const innerLabel = overRangeText(labelMode, showUsage, innerRange, overLabelMode, currency, fxRate);
+      const outerLabel = overRangeText(labelMode, outerValue, outerRange, overLabelMode, currency, fxRate);
       const rightText = (labelMode === 'value' || labelMode === 'combo') ? '' : rightAmountText(amountMode, {
         usage: totalMode ? showTotalUsage : showUsage,
         totalUsage: showTotalUsage,
