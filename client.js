@@ -1647,7 +1647,21 @@ window.__ModuleLoader__.load({
         const el = e.currentTarget;
         if (el.scrollHeight - el.scrollTop - el.clientHeight <= 32) setHistoryShown((v) => Math.min(historySource.length, v + 20));
       }
+      const historyChart = h('div', { className: 'uc-card', style: { marginTop: 0, marginBottom: 8 } },
+        h(UsageTrendChart, {
+          points: trendPoints, currency, fxRate, title: trendTitle, subtitle: trendSubtitle,
+          loading: trendLoading, emptyText: isTotal ? '本周期还没有消息。' : '这条消息还没有调用明细。',
+          totalCount: isTotal ? (fullSessionTotal || trendRows.length) : trendRows.length,
+          windowStart: isTotal ? sessionWindowStart : 0,
+          windowEnd: isTotal ? (sessionWindowStart + (fullRows ? fullRows.length : 0)) : trendRows.length,
+          onLoadOlder: isTotal ? loadOlderSession : null,
+          loadingOlder: isTotal ? loadingOlder : false,
+          onLoadNewer: isTotal ? loadNewerSession : null,
+          loadingNewer: isTotal ? loadingNewer : false,
+          onPointDetail: (p) => { if (p && p.messageId) setPointDetail({ messageId: p.messageId, messageTime: p.time }); },
+        }));
       const historyPane = h('div', null,
+        historyChart,
         h('div', { className: 'uc-hint', style: { marginTop: 0, marginBottom: 8 } }, fullLoading ? '正在读取完整会话的全部消息…' : '第 ' + (sessionWindowStart + historySource.length) + ' 条 / 共 ' + (fullSessionTotal || historySource.length) + ' 条 · 滚到底部继续加载；居左按钮可看更早的 20 条。'),
         h('div', { style: { display: 'flex', alignItems: 'center', marginBottom: 8 } },
           historySource.length > 0 && sessionWindowStart > 0 ? h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingOlder, onClick: loadOlderSession }, loadingOlder ? '加载中…' : '‹ 更早20条') : null),
