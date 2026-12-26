@@ -814,6 +814,7 @@ window.__ModuleLoader__.load({
       .uc-trend-tip-label{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .uc-trend-tip-index{opacity:.55;font-size:10px;margin-top:2px;font-variant-numeric:tabular-nums}
       .uc-usertext{font-size:12px;line-height:1.65;white-space:pre-wrap;word-break:break-word;color:inherit;opacity:.88;background:rgba(128,128,128,.08);border-radius:8px;padding:8px 10px;margin-top:6px}
+      .uc-mobile-detail-btn{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:10020;border:0;border-radius:999px;padding:10px 18px;background:#3f7ff0;color:#fff;font:inherit;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.35);cursor:pointer}
       .uc-calls{display:flex;flex-direction:column;gap:3px;margin-top:6px}
       .uc-callrow{display:grid;grid-template-columns:64px 1fr 72px;gap:6px;align-items:center;font-size:11px;opacity:.75;padding:3px 0;border-bottom:1px solid rgba(128,128,128,.14)}
       .uc-callrow b{font-weight:600;opacity:.95;text-align:right;font-variant-numeric:tabular-nums}
@@ -854,6 +855,9 @@ window.__ModuleLoader__.load({
       const [gaugeOpen, setGaugeOpen] = useState(false);
       const [allPeriodTotals, setAllPeriodTotals] = useState(null);
       const [pointDetail, setPointDetail] = useState(null);
+      const [selectedPoint, setSelectedPoint] = useState(null);
+      const [selectionClear, setSelectionClear] = useState(0);
+      const isTouch = isMobileBrowser();
       const [trendData, setTrendData] = useState(null);
       const [trendWindow, setTrendWindow] = useState([]);
       const [trendTotal, setTrendTotal] = useState(0);
@@ -872,6 +876,17 @@ window.__ModuleLoader__.load({
         return () => { alive = false; };
       }, []);
       useEffect(() => { fetchPrefs('', true).catch(() => {}); }, []);
+      useEffect(() => {
+        if (!selectedPoint || !isTouch) return undefined;
+        const onDown = (e) => {
+          const t = e.target;
+          if (t && t.closest && (t.closest('.uc-trend') || t.closest('[data-uc-view-detail]'))) return;
+          setSelectedPoint(null);
+          setSelectionClear((v) => v + 1);
+        };
+        document.addEventListener('pointerdown', onDown, true);
+        return () => document.removeEventListener('pointerdown', onDown, true);
+      }, [selectedPoint, isTouch]);
       useEffect(() => {
         let alive = true;
         setTrendLoading(true);
@@ -1076,6 +1091,8 @@ window.__ModuleLoader__.load({
           onLoadOlder: loadOlderTrend, loadingOlder: trendLoadingOlder,
           onLoadNewer: loadNewerTrend, loadingNewer: trendLoadingNewer,
           onPointDetail: (p) => { if (p && p.sessionId && p.messageId) setPointDetail({ sessionId: p.sessionId, messageId: p.messageId, messageTime: p.time }); },
+          onSelect: (p) => setSelectedPoint(p && p.sessionId && p.messageId ? { sessionId: p.sessionId, messageId: p.messageId, time: p.time } : null),
+          clearKey: selectionClear,
         }));
       const rows = sessions.map((session) => {
         const open = openId === session.id;
@@ -1106,6 +1123,8 @@ window.__ModuleLoader__.load({
               onLoadOlder: () => loadDetailWindow(session.id, 'older'),
               onLoadNewer: () => loadDetailWindow(session.id, 'newer'),
               onPointDetail: (p) => { if (p && p.messageId) setPointDetail({ sessionId: session.id, messageId: p.messageId, messageTime: p.time }); },
+              onSelect: (p) => setSelectedPoint(p && p.messageId ? { sessionId: session.id, messageId: p.messageId, time: p.time } : null),
+              clearKey: selectionClear,
               height: 118, emptyText: '没有消息。',
             })) : null,
           messages ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
@@ -1128,6 +1147,7 @@ window.__ModuleLoader__.load({
         loading ? h('div', { style: { fontSize: 12, opacity: 0.6 } }, '正在加载会话用量…') : null,
         error ? h('div', { style: { fontSize: 12, color: '#f2545b' } }, '加载失败：' + error) : null,
         rows,
+        isTouch && selectedPoint && !pointDetail ? h('button', { type: 'button', className: 'uc-mobile-detail-btn', 'data-uc-view-detail': '1', onClick: () => setPointDetail({ sessionId: selectedPoint.sessionId, messageId: selectedPoint.messageId, messageTime: selectedPoint.time }) }, '查看该消息详情') : null,
         pointDetail ? h(MessageDetailOverlay, { sessionId: pointDetail.sessionId, messageId: pointDetail.messageId, messageTime: pointDetail.messageTime, currency, fxRate, onClose: () => setPointDetail(null) }) : null,
         gaugeOpen ? (ReactDOM && typeof ReactDOM.createPortal === 'function' ? ReactDOM.createPortal(h(GaugeSettings, { prefs, onClose: () => setGaugeOpen(false) }), document.body) : h(GaugeSettings, { prefs, onClose: () => setGaugeOpen(false) })) : null);
     }
@@ -1151,6 +1171,9 @@ window.__ModuleLoader__.load({
       const iso = d.toISOString();
       if (iso.slice(0, 10) === today.toISOString().slice(0, 10)) return iso.slice(11, 16);
       return iso.slice(0, 10) + ' ' + iso.slice(11, 16);
+    }
+    function isMobileBrowser() {
+      try { return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''); } catch (err) { return false; }
     }
     function shortUserText(text, max) {
       const s = String(text || '').replace(/\s+/g, ' ').trim();
@@ -1201,7 +1224,7 @@ window.__ModuleLoader__.load({
       const n = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10;
       return n * exp;
     }
-    function UsageTrendChart({ points, currency, fxRate, title, subtitle, loading = false, emptyText = '暂无消息', height = 128, pageSize = 20, stepSize = 12, totalCount = 0, windowStart = 0, windowEnd = 0, onLoadOlder = null, loadingOlder = false, onLoadNewer = null, loadingNewer = false, onPointDetail = null }) {
+    function UsageTrendChart({ points, currency, fxRate, title, subtitle, loading = false, emptyText = '暂无消息', height = 128, pageSize = 20, stepSize = 12, totalCount = 0, windowStart = 0, windowEnd = 0, onLoadOlder = null, loadingOlder = false, onLoadNewer = null, loadingNewer = false, onPointDetail = null, onSelect = null, clearKey = 0 }) {
       const list = Array.isArray(points) ? points.slice(-100) : [];
       const n = list.length;
       const dataKey = n + ':' + (n ? String(list[0] && list[0].time || '') + ':' + String(list[n - 1] && list[n - 1].time || '') : '');
@@ -1235,6 +1258,7 @@ window.__ModuleLoader__.load({
         const el = plotRef.current;
         if (!el || index < 0 || index >= n) return;
         setTip({ index });
+        if (onSelect) onSelect(list[index]);
       }
       function clearPressTimer() {
         if (pressTimerRef.current) { clearTimeout(pressTimerRef.current); pressTimerRef.current = null; }
@@ -1269,6 +1293,7 @@ window.__ModuleLoader__.load({
         const index = pointIndexAt(clientX);
         if (index < 0 || index >= n) return;
         setTip({ index });
+        if (onSelect) onSelect(list[index]);
         if (onPointDetail) onPointDetail(list[index]);
       }
       useEffect(() => {
@@ -1288,7 +1313,12 @@ window.__ModuleLoader__.load({
         clearPressTimer();
         pressRef.current = null;
         prevWindowStartRef.current = windowStart;
+        if (onSelect) onSelect(null);
       }, [dataKey, maxStart, windowStart]);
+      useEffect(() => {
+        setTip(null);
+        if (onSelect) onSelect(null);
+      }, [clearKey]);
       useEffect(() => () => { clearPressTimer(); }, []);
       const xAt = (j) => visibleCount <= 1 ? width : j * pointGap;
       const rendered = visible.map((p, j) => {
@@ -1408,8 +1438,22 @@ window.__ModuleLoader__.load({
       const [loadingNewer, setLoadingNewer] = useState(false);
       const [historyShown, setHistoryShown] = useState(20);
       const [pointDetail, setPointDetail] = useState(null);
+      const [selectedPoint, setSelectedPoint] = useState(null);
+      const [selectionClear, setSelectionClear] = useState(0);
+      const isTouch = isMobileBrowser();
       const isTotal = kind === 'total';
       useEffect(() => { setHistoryShown(20); }, [tab, fullRows]);
+      useEffect(() => {
+        if (!selectedPoint || !isTouch) return undefined;
+        const onDown = (e) => {
+          const t = e.target;
+          if (t && t.closest && (t.closest('.uc-trend') || t.closest('[data-uc-view-detail]'))) return;
+          setSelectedPoint(null);
+          setSelectionClear((v) => v + 1);
+        };
+        document.addEventListener('pointerdown', onDown, true);
+        return () => document.removeEventListener('pointerdown', onDown, true);
+      }, [selectedPoint, isTouch]);
       useEffect(() => {
         if (!sessionId) return undefined;
         let alive = true;
@@ -1630,6 +1674,8 @@ window.__ModuleLoader__.load({
             onLoadNewer: isTotal ? loadNewerSession : null,
             loadingNewer: isTotal ? loadingNewer : false,
             onPointDetail: (p) => { if (p && p.messageId) setPointDetail({ messageId: p.messageId, messageTime: p.time }); },
+            onSelect: (p) => setSelectedPoint(p && p.messageId ? { messageId: p.messageId, time: p.time } : null),
+            clearKey: selectionClear,
           })),
         isTotal ? h('div', { style: { marginTop: 6, marginBottom: 4 } },
           h('button', { type: 'button', className: 'uc-trend-btn', onClick: () => setTab('history') }, '全量消息')) : null,
@@ -1659,6 +1705,8 @@ window.__ModuleLoader__.load({
           onLoadNewer: isTotal ? loadNewerSession : null,
           loadingNewer: isTotal ? loadingNewer : false,
           onPointDetail: (p) => { if (p && p.messageId) setPointDetail({ messageId: p.messageId, messageTime: p.time }); },
+          onSelect: (p) => setSelectedPoint(p && p.messageId ? { messageId: p.messageId, time: p.time } : null),
+          clearKey: selectionClear,
         }));
       const historyPane = h('div', null,
         historyChart,
@@ -1692,6 +1740,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'inline-flex', gap: 2, background: '#202125', border: '1px solid #303237', borderRadius: 9, padding: 3 } },
               tabBtn('detail', '明细'), tabBtn('history', '消息历史'))) : null,
           tab === 'history' && isTotal ? historyPane : detailPane,
+          isTouch && selectedPoint && !pointDetail ? h('button', { type: 'button', className: 'uc-mobile-detail-btn', 'data-uc-view-detail': '1', onClick: () => setPointDetail({ messageId: selectedPoint.messageId, messageTime: selectedPoint.time }) }, '查看该消息详情') : null,
           pointDetail ? h(MessageDetailOverlay, { sessionId, messageId: pointDetail.messageId, messageTime: pointDetail.messageTime, currency, fxRate, onClose: () => setPointDetail(null) }) : null));
     }
 

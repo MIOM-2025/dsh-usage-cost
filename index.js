@@ -923,6 +923,7 @@ export function apply(ctx) {
         if (!guard(req, res)) return;
         if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
         if (!sessionQuery) { sendJson(res, 503, { ok: false, error: '会话查询服务不可用' }); return; }
+        const url = new URL(req.url || '/', 'http://localhost');
         const all = await loadAllTrend();
         const rawLimit = Number(url.searchParams.get('limit'));
         const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 0;
