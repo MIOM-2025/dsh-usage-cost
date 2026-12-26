@@ -855,6 +855,7 @@ window.__ModuleLoader__.load({
       const [trendWindowStart, setTrendWindowStart] = useState(0);
       const [trendLoading, setTrendLoading] = useState(true);
       const [trendLoadingOlder, setTrendLoadingOlder] = useState(false);
+      const [trendLoadingNewer, setTrendLoadingNewer] = useState(false);
       useEffect(() => {
         let alive = true;
         setLoading(true);
@@ -964,6 +965,23 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', onClick: () => setGaugeOpen(true), style: { position: 'absolute', top: 8, right: 8, border: '1px solid rgba(128,128,128,.35)', background: 'transparent', color: 'inherit', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer', opacity: 0.85 } }, '设置'),
         h(DualGauge, { innerFrac: ringFrac, outerFrac: balanceFrac, innerToneName: gaugeInnerTone, outerToneName: gaugeOuterTone, innerLabel: innerLabelText, outerLabel: outerLabelText, periodTag: periodTagChar(period), currency }));
 
+      async function loadNewerTrend() {
+        if (trendLoadingNewer || !trendWindow.length) return;
+        const end = trendWindowStart + trendWindow.length;
+        if (end >= trendTotal) return;
+        const limit = Math.min(20, trendTotal - end);
+        setTrendLoadingNewer(true);
+        try {
+          const r = await fetch('/dsh-usage-cost/trend-window?before=' + (end + limit) + '&limit=' + limit, { cache: 'no-store' });
+          const d = await r.json().catch(() => ({ ok: false }));
+          if (!d || !d.ok) return;
+          const newer = d.messages || [];
+          if (!newer.length) return;
+          setTrendWindow((prev) => prev.slice(newer.length).concat(newer));
+          setTrendWindowStart(trendWindowStart + newer.length);
+        } catch (err) {}
+        finally { setTrendLoadingNewer(false); }
+      }
       async function loadOlderTrend() {
         if (trendLoadingOlder || trendWindowStart <= 0) return;
         setTrendLoadingOlder(true);
@@ -1002,7 +1020,9 @@ window.__ModuleLoader__.load({
           points: trendPoints, currency, fxRate, title: '每条消息用量', subtitle: '全部会话 · 最近',
           loading: trendLoading, emptyText: '本周期还没有消息。', height: 150,
           totalCount: trendTotal || trendPoints.length, windowStart: trendWindowStart,
+          windowEnd: trendWindowStart + trendWindow.length,
           onLoadOlder: loadOlderTrend, loadingOlder: trendLoadingOlder,
+          onLoadNewer: loadNewerTrend, loadingNewer: trendLoadingNewer,
         }));
       const rows = sessions.map((session) => {
         const open = openId === session.id;
@@ -1067,7 +1087,7 @@ window.__ModuleLoader__.load({
       const n = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10;
       return n * exp;
     }
-    function UsageTrendChart({ points, currency, fxRate, title, subtitle, loading = false, emptyText = '暂无消息', height = 128, pageSize = 20, stepSize = 12, totalCount = 0, windowStart = 0, onLoadOlder = null, loadingOlder = false }) {
+    function UsageTrendChart({ points, currency, fxRate, title, subtitle, loading = false, emptyText = '暂无消息', height = 128, pageSize = 20, stepSize = 12, totalCount = 0, windowStart = 0, windowEnd = 0, onLoadOlder = null, loadingOlder = false, onLoadNewer = null, loadingNewer = false }) {
       const list = Array.isArray(points) ? points.slice(-100) : [];
       const n = list.length;
       const dataKey = n + ':' + (n ? String(list[0] && list[0].time || '') + ':' + String(list[n - 1] && list[n - 1].time || '') : '');
@@ -1081,6 +1101,7 @@ window.__ModuleLoader__.load({
       const fc = (v) => fmtCost(v, currency, fxRate);
       const maxValue = list.reduce((m, p) => Math.max(m, Number(p.cost) || 0), 0);
       const max = n ? chartNiceMax(maxValue) : 1;
+      const currentWindowEnd = windowEnd > 0 ? windowEnd : windowStart + n;
       const step = width > 0 ? width / pageSize : 0;
       const visible = list.slice(start, start + pageSize);
       const plotTop = 10;
@@ -1144,7 +1165,11 @@ window.__ModuleLoader__.load({
         if (start > 0) setStart((s) => Math.max(0, s - stepSize));
         else if (windowStart > 0 && onLoadOlder && !loadingOlder) onLoadOlder();
       }
-      function newer() { setTip(null); setStart((s) => Math.min(maxStart, s + stepSize)); }
+      function newer() {
+        setTip(null);
+        if (start < maxStart) setStart((s) => Math.min(maxStart, s + stepSize));
+        else if (currentWindowEnd < totalCount && onLoadNewer && !loadingNewer) onLoadNewer();
+      }
       return h('div', { className: 'uc-trend' },
         h('div', { className: 'uc-trend-head' },
           h('div', null,
@@ -1161,7 +1186,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'uc-trend-controls' },
           h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingOlder || (start <= 0 && (windowStart <= 0 || !onLoadOlder)), onClick: older, 'aria-label': '查看更早的消息' }, loadingOlder ? '加载中…' : '‹ 更早'),
           h('span', { className: 'uc-trend-span' }, n ? ('第 ' + (windowStart + start + 1) + ' 条 / 共 ' + totalCount + ' 条') : '0 条'),
-          h('button', { type: 'button', className: 'uc-trend-btn', disabled: start >= maxStart, onClick: newer, 'aria-label': '查看更新的消息' }, '更新 ›')));
+          h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingNewer || (start >= maxStart && (currentWindowEnd >= totalCount || !onLoadNewer)), onClick: newer, 'aria-label': '查看更新的消息' }, loadingNewer ? '加载中…' : '更新 ›')));
     }
     function DetailDialog({ kind, detail, prefs, sessionId, messageId, messageTime, cost, totalUsage, sessionTotal, balance, balanceKnown, period, periodRows, allRows, currency, fxRate, onClose, onSettings }) {
       const [tab, setTab] = useState('detail');
@@ -1173,6 +1198,7 @@ window.__ModuleLoader__.load({
       const [fullSessionTotal, setFullSessionTotal] = useState(0);
       const [sessionWindowStart, setSessionWindowStart] = useState(0);
       const [loadingOlder, setLoadingOlder] = useState(false);
+      const [loadingNewer, setLoadingNewer] = useState(false);
       const [historyShown, setHistoryShown] = useState(20);
       const isTotal = kind === 'total';
       useEffect(() => { setHistoryShown(20); }, [tab, fullRows]);
@@ -1197,6 +1223,24 @@ window.__ModuleLoader__.load({
       const nodeKeyById = new Map((allRows || []).map((row) => [row.messageId, row.nodeKey]));
       const historyRows = fullRows ? fullRows.map((row) => ({ ...row, nodeKey: row.nodeKey || nodeKeyById.get(row.messageId) || null })) : allRows;
       const allViewRows = fullRows || allRows;
+      async function loadNewerSession() {
+        if (!sessionId || loadingNewer || !fullRows) return;
+        const end = sessionWindowStart + fullRows.length;
+        if (end >= fullSessionTotal) return;
+        const limit = Math.min(20, fullSessionTotal - end);
+        setLoadingNewer(true);
+        try {
+          const r = await fetch('/dsh-usage-cost/session-window?session=' + encodeURIComponent(sessionId) + '&before=' + (end + limit) + '&limit=' + limit, { cache: 'no-store' });
+          const d = await r.json().catch(() => ({ ok: false }));
+          if (!d || !d.ok) return;
+          const newer = (d.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step }));
+          if (!newer.length) return;
+          setFullRows(fullRows.slice(newer.length).concat(newer));
+          setSessionWindowStart(sessionWindowStart + newer.length);
+          setHistoryShown(20);
+        } catch (err) {}
+        finally { setLoadingNewer(false); }
+      }
       async function loadOlderSession() {
         if (!sessionId || loadingOlder || sessionWindowStart <= 0 || !fullRows) return;
         setLoadingOlder(true);
@@ -1363,8 +1407,11 @@ window.__ModuleLoader__.load({
             loading: trendLoading, emptyText: isTotal ? '本周期还没有消息。' : '这条消息还没有调用明细。',
             totalCount: isTotal ? (fullSessionTotal || trendRows.length) : trendRows.length,
             windowStart: isTotal ? sessionWindowStart : 0,
+            windowEnd: isTotal ? (sessionWindowStart + (fullRows ? fullRows.length : 0)) : trendRows.length,
             onLoadOlder: isTotal ? loadOlderSession : null,
             loadingOlder: isTotal ? loadingOlder : false,
+            onLoadNewer: isTotal ? loadNewerSession : null,
+            loadingNewer: isTotal ? loadingNewer : false,
           })),
         detail ? h('div', { className: 'uc-section' }, '本条消息 · 最后一次调用明细') : null,
         detail ? h('div', { className: 'uc-card' },
@@ -1390,7 +1437,9 @@ window.__ModuleLoader__.load({
             h('span', { style: { color: row.peak ? '#f5a524' : '#7cc4ff' } }, row.peak ? '峰时' : '闲时'),
             h('span', { style: { color: '#8d8f95', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.messageId || '消息'),
             h('span', { style: { textAlign: 'right', color: '#d5d7da', fontVariantNumeric: 'tabular-nums' } }, fc(row.cost)))),
-          historyView.length < historySource.length ? h('div', { className: 'uc-hint', style: { textAlign: 'center', padding: '8px 0' } }, '继续向下滚动加载更多') : null));
+          historyView.length < historySource.length ? h('div', { className: 'uc-hint', style: { textAlign: 'center', padding: '8px 0' } }, '继续向下滚动加载更多') : null),
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 } },
+          sessionWindowStart + historySource.length < fullSessionTotal ? h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingNewer, onClick: loadNewerSession }, loadingNewer ? '加载中…' : '更新20条 ›') : null));
       return h('div', { className: 'uc-overlay uc-overlay-topright', onClick: onClose },
         h('style', null, CSS),
         h('div', { className: 'uc-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': isTotal ? '总用量明细' : '消息用量明细', onClick: (e) => e.stopPropagation() },
