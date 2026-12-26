@@ -791,6 +791,30 @@ window.__ModuleLoader__.load({
       .uc-mix-bar{display:flex;height:8px;border-radius:999px;overflow:hidden;background:#26272b}
       .uc-mix-peak{background:linear-gradient(90deg,#e0900f,#ffd27a)}
       .uc-mix-off{background:linear-gradient(90deg,#4f9eff,#a8d8ff)}
+      .uc-trend{margin-top:2px}
+      .uc-trend-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+      .uc-trend-title{font-size:12.5px;font-weight:600;color:inherit;opacity:.88;line-height:1.35}
+      .uc-trend-title span{font-weight:400;color:inherit;opacity:.55}
+      .uc-trend-sub{font-size:10.5px;line-height:1.5;color:inherit;opacity:.5;margin-top:3px}
+      .uc-trend-count{font-size:10.5px;color:inherit;opacity:.45;white-space:nowrap;font-variant-numeric:tabular-nums}
+      .uc-trend-scroll{overflow-x:auto;overflow-y:hidden;margin-top:8px;padding-bottom:2px;touch-action:pan-x;-webkit-overflow-scrolling:touch;scrollbar-width:thin;scrollbar-color:rgba(128,128,128,.35) transparent}
+      .uc-trend-scroll::-webkit-scrollbar{height:5px}
+      .uc-trend-scroll::-webkit-scrollbar-thumb{background:rgba(128,128,128,.35);border-radius:99px}
+      .uc-trend-canvas{position:relative}
+      .uc-trend-canvas svg{display:block;overflow:visible}
+      .uc-trend-grid{stroke:rgba(128,128,128,.22);stroke-width:1}
+      .uc-trend-line{fill:none;stroke:#4f9eff;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+      .uc-trend-point{cursor:pointer;transform-box:fill-box;transform-origin:center}
+      .uc-trend-point .dot{stroke:#0b111a;stroke-width:1.2}
+      .uc-trend-in{animation:ucTrendIn .28s cubic-bezier(.2,.8,.2,1) both}
+      .uc-trend-out{animation:ucTrendOut .3s cubic-bezier(.4,0,1,1) both}
+      @keyframes ucTrendIn{from{opacity:0;transform:scale(.25)}to{opacity:1;transform:scale(1)}}
+      @keyframes ucTrendOut{to{opacity:0;transform:scale(.12)}}
+      .uc-trend-tip{position:absolute;z-index:3;width:158px;box-sizing:border-box;padding:7px 9px;border-radius:8px;border:1px solid #34363c;background:#0e1116;color:#e7e8ea;font-size:10.5px;line-height:1.45;box-shadow:0 8px 24px rgba(0,0,0,.45);pointer-events:none;transform:translateX(-50%)}
+      .uc-trend-tip-label{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .uc-trend-tip-cost{font-size:12px;font-weight:650;color:#8fc7ff;margin:2px 0;font-variant-numeric:tabular-nums}
+      .uc-trend-tip-detail{opacity:.62;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .uc-trend-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:inherit;opacity:.45;font-size:11.5px;pointer-events:none}
     `;
 
     function UsagePage() {
@@ -816,6 +840,8 @@ window.__ModuleLoader__.load({
       const [currencyBusy, setCurrencyBusy] = useState(false);
       const [gaugeOpen, setGaugeOpen] = useState(false);
       const [allPeriodTotals, setAllPeriodTotals] = useState(null);
+      const [trendData, setTrendData] = useState(null);
+      const [trendLoading, setTrendLoading] = useState(true);
       useEffect(() => {
         let alive = true;
         setLoading(true);
@@ -827,6 +853,16 @@ window.__ModuleLoader__.load({
         return () => { alive = false; };
       }, []);
       useEffect(() => { fetchPrefs('', true).catch(() => {}); }, []);
+      useEffect(() => {
+        let alive = true;
+        setTrendLoading(true);
+        fetch('/dsh-usage-cost/trend', { cache: 'no-store' })
+          .then((r) => r.json().catch(() => ({ ok: false })))
+          .then((d) => { if (alive) setTrendData(d && d.ok && Array.isArray(d.messages) ? d.messages : []); })
+          .catch(() => { if (alive) setTrendData([]); })
+          .finally(() => { if (alive) setTrendLoading(false); });
+        return () => { alive = false; };
+      }, []);
       useEffect(() => {
         if (!prefsResp || periodTouched.current) return;
         const stored = readDashboardPeriod();
@@ -906,6 +942,30 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', onClick: () => setGaugeOpen(true), style: { position: 'absolute', top: 8, right: 8, border: '1px solid rgba(128,128,128,.35)', background: 'transparent', color: 'inherit', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer', opacity: 0.85 } }, '设置'),
         h(DualGauge, { innerFrac: ringFrac, outerFrac: balanceFrac, innerToneName: gaugeInnerTone, outerToneName: gaugeOuterTone, innerLabel: innerLabelText, outerLabel: outerLabelText, periodTag: periodTagChar(period), currency }));
 
+      const trendRows = trendData ? trendData.filter((m) => inPeriod(m.time, period)) : [];
+      const trendBuckets = costBuckets(trendRows);
+      const trendPeakShare = trendBuckets.total > 0 ? trendBuckets.peak / trendBuckets.total * 100 : 0;
+      const trendPoints = trendRows.map((m) => ({
+        cost: m.cost, time: m.time, peak: m.peak,
+        label: m.sessionTitle || '未命名会话',
+        detail: '消息 ' + shortIdOf(m.messageId) + ' · ' + timeLabel(m.time) + (m.peak ? ' · 峰时' : ' · 闲时') + ' · ' + fmtTokens(m.tokens) + ' tok',
+      }));
+      const trendPeakCard = h('div', { style: { ...cardStyle, marginBottom: 8 } },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 } },
+          h('div', { style: { fontSize: 12.5, fontWeight: 550 } }, '峰时 / 闲时用量'),
+          h('div', { style: { fontSize: 12, opacity: 0.85, fontVariantNumeric: 'tabular-nums' } }, trendLoading ? '加载中…' : fmtCost(trendBuckets.peak, currency, fxRate) + ' / ' + fmtCost(trendBuckets.off, currency, fxRate))),
+        h('div', { className: 'uc-mix' },
+          h('div', { className: 'uc-mix-head' },
+            h('span', { className: 'uc-mix-peak-l' }, '峰时 ' + fmtCost(trendBuckets.peak, currency, fxRate) + ' · ' + fmtPct(trendPeakShare)),
+            h('span', { className: 'uc-mix-off-l' }, '闲时 ' + fmtCost(trendBuckets.off, currency, fxRate) + ' · ' + fmtPct(100 - trendPeakShare))),
+          h('div', { className: 'uc-mix-bar' },
+            h('div', { className: 'uc-mix-peak', style: { width: trendPeakShare + '%' } }),
+            h('div', { className: 'uc-mix-off', style: { width: (trendBuckets.total > 0 ? 100 - trendPeakShare : 0) + '%' } }))));
+      const trendCard = h('div', { style: { ...cardStyle, marginBottom: 10 } },
+        h(UsageTrendChart, {
+          points: trendPoints, currency, fxRate, title: '每条消息用量', subtitle: '全部会话 · 最近',
+          initialAtEnd: true, loading: trendLoading, emptyText: '本周期还没有消息。', height: 150,
+        }));
       const rows = sessions.map((session) => {
         const open = openId === session.id;
         const detail = details[session.id];
@@ -935,7 +995,7 @@ window.__ModuleLoader__.load({
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 820 } },
         h('style', null, CSS),
-        top, toolbar, ringCard,
+        top, toolbar, ringCard, trendPeakCard, trendCard,
         loading ? h('div', { style: { fontSize: 12, opacity: 0.6 } }, '正在加载会话用量…') : null,
         error ? h('div', { style: { fontSize: 12, color: '#f2545b' } }, '加载失败：' + error) : null,
         rows,
@@ -948,6 +1008,10 @@ window.__ModuleLoader__.load({
       const calc = (k) => (detail.hit * p.hit[k] + detail.miss * p.miss[k] + detail.out * p.out[k]) / 1e6;
       return { peak: calc(1), off: calc(0) };
     }
+    function shortIdOf(id) {
+      const s = String(id || '');
+      return s ? s.slice(0, 8) : '';
+    }
     function timeLabel(ms) {
       const n = Number(ms);
       if (!Number.isFinite(n) || n <= 0) return '未知';
@@ -958,7 +1022,158 @@ window.__ModuleLoader__.load({
       if (iso.slice(0, 10) === today.toISOString().slice(0, 10)) return iso.slice(11, 16);
       return iso.slice(0, 10) + ' ' + iso.slice(11, 16);
     }
-    function DetailDialog({ kind, detail, prefs, sessionId, cost, totalUsage, sessionTotal, balance, balanceKnown, period, periodRows, allRows, currency, fxRate, onClose, onSettings }) {
+    function chartNiceMax(v) {
+      const raw = Number(v) > 0 ? Number(v) * 1.15 : 0.01;
+      const exp = Math.pow(10, Math.floor(Math.log10(raw)));
+      const f = raw / exp;
+      const n = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10;
+      return n * exp;
+    }
+    function UsageTrendChart({ points, currency, fxRate, title, subtitle, initialAtEnd = false, loading = false, emptyText = '暂无消息', height = 132 }) {
+      const list = Array.isArray(points) ? points : [];
+      const n = list.length;
+      const dataKey = n + ':' + (n ? String(list[0] && list[0].time || '') + ':' + String(list[n - 1] && list[n - 1].time || '') : '');
+      const scrollRef = useRef(null);
+      const renderRef = useRef({ indices: [], leaving: [], entering: [] });
+      const pruneRef = useRef(null);
+      const rafRef = useRef(0);
+      const pressRef = useRef(null);
+      const pressTimer = useRef(null);
+      const [width, setWidth] = useState(0);
+      const [scrollLeft, setScrollLeft] = useState(0);
+      const [renderState, setRenderState] = useState(renderRef.current);
+      const [tip, setTip] = useState(null);
+      const maxValue = list.reduce((m, p) => Math.max(m, Number(p.cost) || 0), 0);
+      const max = n ? chartNiceMax(maxValue) : 1;
+      const step = width > 0 ? width / 20 : 0;
+      const contentWidth = step > 0 ? Math.max(n, 20) * step : 0;
+      const plotTop = 12;
+      const plotBottom = 18;
+      const plotH = Math.max(24, height - plotTop - plotBottom);
+      const fc = (v) => fmtCost(v, currency, fxRate);
+      function cancelPress() {
+        if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; }
+        pressRef.current = null;
+      }
+      function startPress(index, e) {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        cancelPress();
+        setTip(null);
+        pressRef.current = { index, x: e.clientX, y: e.clientY };
+        pressTimer.current = setTimeout(() => {
+          pressRef.current = null;
+          setTip({ index });
+        }, 480);
+      }
+      function movePress(e) {
+        const p = pressRef.current;
+        if (!p) return;
+        if (Math.abs(e.clientX - p.x) > 6 || Math.abs(e.clientY - p.y) > 6) cancelPress();
+      }
+      function onScroll() {
+        const el = scrollRef.current;
+        if (!el) return;
+        cancelPress();
+        setTip(null);
+        if (rafRef.current) cancelAnimationFrame(rafRef.current);
+        rafRef.current = requestAnimationFrame(() => setScrollLeft(el.scrollLeft));
+      }
+      useEffect(() => {
+        const el = scrollRef.current;
+        if (!el) return undefined;
+        const measure = () => setWidth(el.clientWidth);
+        measure();
+        let ro = null;
+        if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(measure); ro.observe(el); }
+        window.addEventListener('resize', measure);
+        return () => { if (ro) ro.disconnect(); window.removeEventListener('resize', measure); };
+      }, []);
+      useEffect(() => {
+        const empty = { indices: [], leaving: [], entering: [] };
+        renderRef.current = empty;
+        setRenderState(empty);
+        setTip(null);
+        cancelPress();
+        if (scrollRef.current) scrollRef.current.scrollLeft = 0;
+        setScrollLeft(0);
+      }, [dataKey]);
+      useEffect(() => {
+        const el = scrollRef.current;
+        if (!el || !width) return;
+        const target = initialAtEnd ? Math.max(0, el.scrollWidth - el.clientWidth) : 0;
+        if (Math.abs(el.scrollLeft - target) > 1) {
+          el.scrollLeft = target;
+          setScrollLeft(target);
+        }
+      }, [dataKey, width, initialAtEnd]);
+      useEffect(() => {
+        if (!step || !n) return undefined;
+        const first = Math.max(0, Math.floor(scrollLeft / step) - 3);
+        const last = Math.min(n - 1, Math.ceil((scrollLeft + width) / step) + 3);
+        const desired = [];
+        for (let i = first; i <= last; i++) desired.push(i);
+        const prev = renderRef.current;
+        const desiredSet = new Set(desired);
+        const prevLeaving = prev.leaving.filter((i) => !desiredSet.has(i));
+        const newLeaving = prev.indices.filter((i) => !desiredSet.has(i) && !prevLeaving.includes(i));
+        const entering = desired.filter((i) => !prev.indices.includes(i) || prev.leaving.includes(i));
+        const union = Array.from(new Set([...prev.indices, ...desired])).sort((a, b) => a - b);
+        const next = { indices: union, leaving: Array.from(new Set([...prevLeaving, ...newLeaving])), entering };
+        renderRef.current = next;
+        setRenderState(next);
+        if (pruneRef.current) clearTimeout(pruneRef.current);
+        pruneRef.current = setTimeout(() => {
+          const cur = renderRef.current;
+          const keep = cur.indices.filter((i) => !cur.leaving.includes(i));
+          const next2 = { indices: keep, leaving: [], entering: [] };
+          renderRef.current = next2;
+          setRenderState(next2);
+        }, 310);
+        return undefined;
+      }, [scrollLeft, width, n, step]);
+      useEffect(() => () => {
+        if (pruneRef.current) clearTimeout(pruneRef.current);
+        if (pressTimer.current) clearTimeout(pressTimer.current);
+        if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      }, []);
+      const rendered = renderState.indices.filter((i) => i >= 0 && i < n).map((i) => {
+        const p = list[i];
+        const x = i * step + step / 2;
+        const y = plotTop + (1 - Math.min(1, Math.max(0, (Number(p.cost) || 0) / max))) * plotH;
+        return { i, p, x, y };
+      });
+      const linePath = rendered.length > 1 ? rendered.map((r, idx) => (idx ? 'L' : 'M') + r.x.toFixed(1) + ' ' + r.y.toFixed(1)).join(' ') : '';
+      const tipPoint = tip && list[tip.index] ? list[tip.index] : null;
+      const tooltip = tipPoint ? (() => {
+        const i = tip.index;
+        const x = i * step + step / 2;
+        const y = plotTop + (1 - Math.min(1, Math.max(0, (Number(tipPoint.cost) || 0) / max))) * plotH;
+        return h('div', { className: 'uc-trend-tip', style: { left: Math.max(76, Math.min(x, Math.max(76, contentWidth - 76))), top: Math.max(0, y - 66) } },
+          h('div', { className: 'uc-trend-tip-label' }, tipPoint.label || ''),
+          h('div', { className: 'uc-trend-tip-cost' }, fc(tipPoint.cost)),
+          tipPoint.detail ? h('div', { className: 'uc-trend-tip-detail' }, tipPoint.detail) : null);
+      })() : null;
+      return h('div', { className: 'uc-trend' },
+        h('div', { className: 'uc-trend-head' },
+          h('div', null,
+            h('div', { className: 'uc-trend-title' }, title, subtitle ? h('span', null, ' · ' + subtitle) : null),
+            h('div', { className: 'uc-trend-sub' }, loading ? '正在加载…' : (n ? '自动量程 ' + fc(0) + ' – ' + fc(max) + ' · 窗口 20 条 · 左右滑动 · 长按折点' : emptyText))),
+          h('div', { className: 'uc-trend-count' }, n ? n + ' 条' : '')),
+        h('div', { className: 'uc-trend-scroll', ref: scrollRef, onScroll, onPointerMove: movePress, onPointerUp: cancelPress, onPointerCancel: cancelPress, onPointerLeave: cancelPress, onContextMenu: (e) => e.preventDefault() },
+          h('div', { className: 'uc-trend-canvas', style: { width: contentWidth || 1, height } },
+            h('svg', { width: contentWidth || 1, height, role: 'img', 'aria-label': title || '用量折线图' },
+              [0, 0.25, 0.5, 0.75, 1].map((f) => h('line', { key: f, className: 'uc-trend-grid', x1: 0, x2: contentWidth || 1, y1: plotTop + plotH * f, y2: plotTop + plotH * f })),
+              linePath ? h('path', { className: 'uc-trend-line', d: linePath }) : null,
+              rendered.map((r) => {
+                const cls = 'uc-trend-point' + (renderState.leaving.includes(r.i) ? ' uc-trend-out' : '') + (renderState.entering.includes(r.i) ? ' uc-trend-in' : '');
+                return h('g', { key: r.i, className: cls, onPointerDown: (e) => startPress(r.i, e) },
+                  h('circle', { cx: r.x, cy: r.y, r: 9, fill: 'transparent', style: { pointerEvents: 'all' } }),
+                  h('circle', { className: 'dot', cx: r.x, cy: r.y, r: 3.1, fill: r.p.peak ? '#f5a524' : '#8fc7ff' }));
+              })),
+            tooltip,
+            (!n || loading) ? h('div', { className: 'uc-trend-empty' }, loading ? '正在加载消息折线…' : emptyText) : null)));
+    }
+    function DetailDialog({ kind, detail, prefs, sessionId, messageId, messageTime, cost, totalUsage, sessionTotal, balance, balanceKnown, period, periodRows, allRows, currency, fxRate, onClose, onSettings }) {
       const [tab, setTab] = useState('detail');
       const [viewPeriod, setViewPeriod] = useState(period);
       const fc = (v) => fmtCost(v, currency, fxRate);
@@ -972,7 +1187,7 @@ window.__ModuleLoader__.load({
         setFullLoading(true);
         fetch('/dsh-usage-cost/usage?session=' + encodeURIComponent(sessionId), { cache: 'no-store' })
           .then((r) => r.json().catch(() => ({ ok: false })))
-          .then((d) => { if (alive && d && d.ok !== false && d.session) setFullRows((d.session.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak }))); })
+          .then((d) => { if (alive && d && d.ok !== false && d.session) setFullRows((d.session.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step }))); })
           .catch(() => {})
           .finally(() => { if (alive) setFullLoading(false); });
         return () => { alive = false; };
@@ -1049,6 +1264,40 @@ window.__ModuleLoader__.load({
       const innerRingTone = innerTone === 'red' ? 'red' : innerTone === 'orange' ? 'orange' : 'usage';
       const sessionRingTone = sessionTone === 'red' ? 'red' : sessionTone === 'orange' ? 'orange' : 'usage';
       const buckets = costBuckets(effectivePeriodRows);
+      let selectedMessageRow = null;
+      if (!isTotal && fullRows) {
+        selectedMessageRow = messageId ? fullRows.find((row) => row.messageId === messageId) || null : null;
+        if (!selectedMessageRow && messageTime) {
+          let best = null, bestDiff = Infinity;
+          for (const row of fullRows) {
+            const diff = Math.abs((Number(row.time) || 0) - Number(messageTime));
+            if (diff < bestDiff) { best = row; bestDiff = diff; }
+          }
+          if (best && bestDiff <= 120000) selectedMessageRow = best;
+        }
+      }
+      const messageCallRows = selectedMessageRow
+        ? fullRows.filter((row) => String(row.turn) === String(selectedMessageRow.turn)).sort((a, b) => (Number(a.time) - Number(b.time)) || (Number(a.step) - Number(b.step)))
+        : [];
+      const trendRows = isTotal ? effectivePeriodRows : messageCallRows;
+      const trendTitle = isTotal ? '每条消息用量' : '每次调用费用';
+      const trendSubtitle = isTotal ? periodLabel(viewPeriod) : (messageId ? '消息 ' + shortIdOf(messageId) : '');
+      const trendPoints = trendRows.map((row, idx) => {
+        const shortId = row.messageId ? shortIdOf(row.messageId) : '#' + (idx + 1);
+        if (isTotal) {
+          return {
+            cost: row.cost, time: row.time, peak: row.peak,
+            label: '消息 ' + shortId,
+            detail: timeLabel(row.time) + (row.peak ? ' · 峰时' : ' · 闲时') + ' · ' + fmtTokens(row.tokens) + ' tok',
+          };
+        }
+        return {
+          cost: row.cost, time: row.time, peak: row.peak,
+          label: '第 ' + (idx + 1) + ' 次调用',
+          detail: '消息 ' + shortId + ' · 第 ' + (Number(row.step) || idx + 1) + ' 步 · ' + timeLabel(row.time) + ' · ' + fmtTokens(row.tokens) + ' tok',
+        };
+      });
+      const trendLoading = !isTotal && !fullRows;
       const actualPeak = detail && detail.peak ? viewCost : 0;
       const actualOff = detail && !detail.peak ? viewCost : 0;
       const tokenRows = isTotal ? effectivePeriodRows.reduce((a, r) => a + r.tokens, 0) : (detail ? detail.hit + detail.miss + detail.out : 0);
@@ -1090,6 +1339,11 @@ window.__ModuleLoader__.load({
               h('div', { className: 'uc-drow', style: { marginTop: 6 } }, h('span', null, '峰时费用'), h('span', null, fc(actualPeak))),
               h('div', { className: 'uc-drow' }, h('span', null, '闲时费用'), h('span', null, fc(actualOff))),
               h('div', { className: 'uc-drow' }, h('span', null, isTotal ? '当前实际费用' : '本条消息合计'), h('span', null, fc(viewCost)))),
+        h('div', { className: 'uc-card', style: { marginTop: 8 } },
+          h(UsageTrendChart, {
+            points: trendPoints, currency, fxRate, title: trendTitle, subtitle: trendSubtitle,
+            loading: trendLoading, emptyText: isTotal ? '本周期还没有消息。' : '这条消息还没有调用明细。',
+          })),
         detail ? h('div', { className: 'uc-section' }, '本条消息 · 最后一次调用明细') : null,
         detail ? h('div', { className: 'uc-card' },
           h('div', { className: 'uc-details' },
@@ -1612,7 +1866,7 @@ window.__ModuleLoader__.load({
       rightText ? h('span', { style: { fontWeight: 400, lineHeight: 1 } }, rightText) : null);
 
       const detailDialog = open ? h(DetailDialog, {
-        kind, detail: detail || null, prefs, sessionId, cost, currency, fxRate,
+        kind, detail: detail || null, prefs, sessionId, messageId, messageTime, cost, currency, fxRate,
         totalUsage, sessionTotal, balance: st.balanceKnown ? st.balance : null, balanceKnown: st.balanceKnown,
         period: prefs.period, periodRows, allRows: usageRows,
         onClose: () => setOpen(false),

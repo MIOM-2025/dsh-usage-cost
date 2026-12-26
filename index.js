@@ -723,6 +723,7 @@ export function apply(ctx) {
   // 仅在用户切换到一日/一周/一月时，才精确读取全部会话；默认“全部”走快速列表接口。
   const PERIOD_CACHE_PATH = path.join(DSH_HOME, 'dsh-usage-cost-periods.json');
   let allPeriodCache = { at: 0, promise: null, data: null };
+  let allMessageCache = { at: 0, data: null };
   try {
     const raw = JSON.parse(fs.readFileSync(PERIOD_CACHE_PATH, 'utf8'));
     const data = raw && raw.data;
@@ -734,13 +735,16 @@ export function apply(ctx) {
       };
     }
   } catch (err) {}
-  async function loadAllPeriodTotals() {
+  async function loadAllPeriodTotals(needMessages = false) {
     if (!sessionQuery) throw new Error('sessionQuery unavailable');
-    if (allPeriodCache.data && Date.now() - allPeriodCache.at < 300_000) return allPeriodCache.data;
+    const totalsFresh = allPeriodCache.data && Date.now() - allPeriodCache.at < 300_000;
+    const messagesFresh = allMessageCache.data && Date.now() - allMessageCache.at < 300_000;
+    if (totalsFresh && (!needMessages || messagesFresh)) return allPeriodCache.data;
     if (allPeriodCache.promise) return allPeriodCache.promise;
     allPeriodCache.promise = (async () => {
       const records = (await sessionQuery.listSessions()).filter((r) => r.header);
       const totals = { day: 0, week: 0, month: 0 };
+      const messages = [];
       const now = Date.now();
       let index = 0;
       const concurrency = 10;
@@ -758,11 +762,18 @@ export function apply(ctx) {
               if (age <= 30 * 24 * 3600 * 1000) totals.month += m.cost;
               if (age <= 7 * 24 * 3600 * 1000) totals.week += m.cost;
               if (age <= 24 * 3600 * 1000) totals.day += m.cost;
+              messages.push({
+                sessionId: usage.id, sessionTitle: usage.title || '未命名会话',
+                messageId: m.id || null, turn: m.turn, step: m.step, time: t,
+                cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, nodeKey: m.nodeKey || null,
+              });
             }
           } catch (err) {}
         }
       }
       await Promise.all(Array.from({ length: Math.min(concurrency, records.length) }, () => worker()));
+      messages.sort((a, b) => (a.time - b.time) || String(a.sessionId).localeCompare(String(b.sessionId)) || (Number(a.turn) - Number(b.turn)) || (Number(a.step) - Number(b.step)));
+      allMessageCache = { at: Date.now(), data: messages };
       return totals;
     })();
     try {
@@ -780,6 +791,27 @@ export function apply(ctx) {
       throw err;
     }
   }
+  async function loadAllTrend() {
+    if (!sessionQuery) throw new Error('sessionQuery unavailable');
+    if (allMessageCache.data && Date.now() - allMessageCache.at < 300_000) return allMessageCache.data;
+    await loadAllPeriodTotals(true);
+    return allMessageCache.data || [];
+  }
+
+  ctx.effect(() => webServer.register({
+    kind: 'exact', path: '/dsh-usage-cost/trend',
+    handler: async (req, res) => {
+      try {
+        if (!guard(req, res)) return;
+        if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+        if (!sessionQuery) { sendJson(res, 503, { ok: false, error: '会话查询服务不可用' }); return; }
+        const messages = await loadAllTrend();
+        sendJson(res, 200, { ok: true, messages });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
+      }
+    },
+  }));
 
   ctx.effect(() => webServer.register({
     kind: 'exact', path: '/dsh-usage-cost/usage',
@@ -812,7 +844,7 @@ export function apply(ctx) {
         }
         const usageData = await loadAllSessionUsage(false);
         // 打开用量页（默认全部）时，后台预热全部会话的日/周/月合计；这样之后切周期命中缓存。
-        if (!allPeriodCache.data || Date.now() - allPeriodCache.at >= 300_000) loadAllPeriodTotals().catch(() => {});
+        if (!allPeriodCache.data || Date.now() - allPeriodCache.at >= 300_000 || !allMessageCache.data || Date.now() - allMessageCache.at >= 300_000) loadAllPeriodTotals(true).catch(() => {});
         sendJson(res, 200, { ok: true, ...usageData });
       } catch (err) {
         sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
