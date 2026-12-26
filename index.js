@@ -903,8 +903,11 @@ export function apply(ctx) {
         if (!guard(req, res)) return;
         if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
         if (!sessionQuery) { sendJson(res, 503, { ok: false, error: '会话查询服务不可用' }); return; }
-        const messages = await loadAllTrend();
-        sendJson(res, 200, { ok: true, messages, totalCount: allMessageCache.totalCount || messages.length });
+        const all = await loadAllTrend();
+        const rawLimit = Number(url.searchParams.get('limit'));
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 0;
+        const messages = limit ? all.slice(-limit) : all;
+        sendJson(res, 200, { ok: true, messages, totalCount: allMessageCache.totalCount || all.length });
       } catch (err) {
         sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
       }
@@ -924,7 +927,19 @@ export function apply(ctx) {
           const record = (await sessionQuery.listSessions()).find((r) => r.header && r.header.id === id);
           const session = record ? await readSessionUsage(record) : null;
           if (!session) { sendJson(res, 404, { ok: false, error: '会话不存在或没有用量' }); return; }
-          sendJson(res, 200, { ok: true, session: { id: session.id, title: session.title, messages: session.messages, totalCount: session.messageCount || session.messages.length } });
+          const rawLimit = Number(url.searchParams.get('limit'));
+          const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 0;
+          const messages = limit ? session.messages.slice(-limit) : session.messages;
+          const allCost = Number.isFinite(Number(session.totalCost)) ? Number(session.totalCost) : session.messages.reduce((a, m) => a + (Number(m.cost) || 0), 0);
+          const daily = session.dailyTotals || {};
+          const dayKeyAt = (offset) => usageDateKey(Date.now() - offset * 24 * 3600 * 1000);
+          const periodTotals = {
+            all: allCost,
+            day: Number(daily[dayKeyAt(0)]) || 0,
+            week: [0,1,2,3,4,5,6].reduce((sum, o) => sum + (Number(daily[dayKeyAt(o)]) || 0), 0),
+            month: Array.from({ length: 30 }, (_, o) => Number(daily[dayKeyAt(o)]) || 0).reduce((a, b) => a + b, 0),
+          };
+          sendJson(res, 200, { ok: true, session: { id: session.id, title: session.title, messages, totalCount: session.messageCount || session.messages.length, totalCost: allCost, periodTotals } });
           return;
         }
         const period = url.searchParams.get('period');

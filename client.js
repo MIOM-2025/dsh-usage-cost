@@ -870,17 +870,16 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         let alive = true;
         setTrendLoading(true);
-        fetch('/dsh-usage-cost/trend', { cache: 'no-store' })
+        fetch('/dsh-usage-cost/trend?limit=20', { cache: 'no-store' })
           .then((r) => r.json().catch(() => ({ ok: false })))
           .then((d) => {
             if (!alive) return;
             const all = d && d.ok && Array.isArray(d.messages) ? d.messages : [];
             const total = Number(d && d.ok ? d.totalCount : 0) || all.length;
-            const window = all.slice(-100);
             setTrendData(all);
-            setTrendWindow(window);
+            setTrendWindow(all);
             setTrendTotal(total);
-            setTrendWindowStart(Math.max(0, total - window.length));
+            setTrendWindowStart(Math.max(0, total - all.length));
           })
           .catch(() => { if (alive) { setTrendData([]); setTrendWindow([]); setTrendTotal(0); setTrendWindowStart(0); } })
           .finally(() => { if (alive) setTrendLoading(false); });
@@ -977,8 +976,10 @@ window.__ModuleLoader__.load({
           if (!d || !d.ok) return;
           const newer = d.messages || [];
           if (!newer.length) return;
-          setTrendWindow((prev) => prev.slice(newer.length).concat(newer));
-          setTrendWindowStart(trendWindowStart + newer.length);
+          const combined = trendWindow.concat(newer);
+          const drop = Math.max(0, combined.length - 100);
+          setTrendWindow(combined.slice(drop));
+          setTrendWindowStart(trendWindowStart + drop);
         } catch (err) {}
         finally { setTrendLoadingNewer(false); }
       }
@@ -991,7 +992,10 @@ window.__ModuleLoader__.load({
           if (!d || !d.ok) return;
           const older = d.messages || [];
           if (!older.length) return;
-          setTrendWindow((prev) => older.concat(prev.slice(0, Math.max(0, prev.length - older.length))));
+          setTrendWindow((prev) => {
+            const combined = older.concat(prev);
+            return combined.length > 100 ? combined.slice(0, 100) : combined;
+          });
           setTrendWindowStart(Math.max(0, Number(d.start) || (trendWindowStart - older.length)));
         } catch (err) {}
         finally { setTrendLoadingOlder(false); }
@@ -1145,14 +1149,17 @@ window.__ModuleLoader__.load({
         pressRef.current = false;
         prevWindowStartRef.current = windowStart;
       }, [dataKey, maxStart, windowStart]);
+      const visibleCount = visible.length;
+      const rightAligned = visibleCount > 0 && visibleCount < pageSize;
+      const xAt = (j) => rightAligned ? (width - (visibleCount - 1 - j) * step) : (j * step + step / 2);
       const rendered = visible.map((p, j) => {
-        const x = j * step + step / 2;
+        const x = xAt(j);
         const y = plotTop + (1 - Math.min(1, Math.max(0, (Number(p.cost) || 0) / max))) * plotH;
         return { p, x, y, index: start + j };
       });
       const linePath = rendered.length > 1 ? rendered.map((r, idx) => (idx ? 'L' : 'M') + r.x.toFixed(1) + ' ' + r.y.toFixed(1)).join(' ') : '';
       const tipPoint = tip && tip.index >= start && tip.index < start + pageSize ? list[tip.index] : null;
-      const tipX = tipPoint ? (tip.index - start) * step + step / 2 : 0;
+      const tipX = tipPoint ? xAt(tip.index - start) : 0;
       const tipY = tipPoint ? plotTop + (1 - Math.min(1, Math.max(0, (Number(tipPoint.cost) || 0) / max))) * plotH : 0;
       const tipAbs = tipPoint ? windowStart + tip.index + 1 : 0;
       const displayAbs = n ? (tipPoint ? (windowStart + tip.index + 1) : (windowStart + start + Math.min(pageSize, n - start))) : 0;
@@ -1176,7 +1183,7 @@ window.__ModuleLoader__.load({
           h('div', null,
             h('div', { className: 'uc-trend-title' }, title, subtitle ? h('span', null, ' · ' + subtitle) : null),
             h('div', { className: 'uc-trend-sub' }, loading ? '正在加载…' : (n ? '自动量程 ' + fc(0) + ' – ' + fc(max) + ' · 每屏 ' + pageSize + ' 条 · 直接滑动查看折点' : emptyText))),
-          h('div', { className: 'uc-trend-count' }, n ? n + ' 条' : '')),
+          h('div', { className: 'uc-trend-count' }, totalCount ? '共 ' + totalCount + ' 条' : '')),
         h('div', { className: 'uc-trend-plot', ref: plotRef, style: { height }, onPointerDown: startPress, onPointerMove: movePress, onPointerUp: endPress, onPointerCancel: endPress, onPointerLeave: endPress, onContextMenu: (e) => e.preventDefault() },
           h('svg', { width: width || 1, height, role: 'img', 'aria-label': title || '用量折线图' },
             [0, 0.25, 0.5, 0.75, 1].map((f) => h('line', { key: f, className: 'uc-trend-grid', x1: 0, x2: width || 1, y1: plotTop + plotH * f, y2: plotTop + plotH * f })),
@@ -1186,7 +1193,7 @@ window.__ModuleLoader__.load({
           (!n || loading) ? h('div', { className: 'uc-trend-empty' }, loading ? '正在加载消息折线…' : emptyText) : null),
         h('div', { className: 'uc-trend-controls' },
           h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingOlder || (start <= 0 && (windowStart <= 0 || !onLoadOlder)), onClick: older, 'aria-label': '查看更早的消息' }, loadingOlder ? '加载中…' : '‹ 更早'),
-          h('span', { className: 'uc-trend-span' }, n ? ('第 ' + displayAbs + ' 条 / 共 ' + totalCount + ' 条') : '0 条'),
+          h('span', { className: 'uc-trend-span' }, n ? ('第 ' + displayAbs + ' 条 / 共 ' + totalCount + ' 条') : (totalCount ? '第 — 条 / 共 ' + totalCount + ' 条' : '0 条')),
           h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingNewer || (start >= maxStart && (currentWindowEnd >= totalCount || !onLoadNewer)), onClick: newer, 'aria-label': '查看更新的消息' }, loadingNewer ? '加载中…' : '更新 ›')));
     }
     function DetailDialog({ kind, detail, prefs, sessionId, messageId, messageTime, cost, totalUsage, sessionTotal, balance, balanceKnown, period, periodRows, allRows, currency, fxRate, onClose, onSettings }) {
@@ -1197,6 +1204,8 @@ window.__ModuleLoader__.load({
       const [fullRows, setFullRows] = useState(null);
       const [fullLoading, setFullLoading] = useState(false);
       const [fullSessionTotal, setFullSessionTotal] = useState(0);
+      const [fullSessionTotalCost, setFullSessionTotalCost] = useState(0);
+      const [fullPeriodTotals, setFullPeriodTotals] = useState(null);
       const [sessionWindowStart, setSessionWindowStart] = useState(0);
       const [loadingOlder, setLoadingOlder] = useState(false);
       const [loadingNewer, setLoadingNewer] = useState(false);
@@ -1207,7 +1216,7 @@ window.__ModuleLoader__.load({
         if (!sessionId) return undefined;
         let alive = true;
         setFullLoading(true);
-        fetch('/dsh-usage-cost/usage?session=' + encodeURIComponent(sessionId), { cache: 'no-store' })
+        fetch('/dsh-usage-cost/usage?session=' + encodeURIComponent(sessionId) + '&limit=20', { cache: 'no-store' })
           .then((r) => r.json().catch(() => ({ ok: false })))
           .then((d) => {
             if (!alive || !d || d.ok === false || !d.session) return;
@@ -1215,6 +1224,8 @@ window.__ModuleLoader__.load({
             setFullRows(msgs.map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step })));
             const total = Number(d.session.totalCount) || msgs.length;
             setFullSessionTotal(total);
+            setFullSessionTotalCost(Number(d.session.totalCost) || 0);
+            setFullPeriodTotals(d.session.periodTotals || null);
             setSessionWindowStart(Math.max(0, total - msgs.length));
           })
           .catch(() => {})
@@ -1236,8 +1247,10 @@ window.__ModuleLoader__.load({
           if (!d || !d.ok) return;
           const newer = (d.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step }));
           if (!newer.length) return;
-          setFullRows(fullRows.slice(newer.length).concat(newer));
-          setSessionWindowStart(sessionWindowStart + newer.length);
+          const combined = fullRows.concat(newer);
+          const drop = Math.max(0, combined.length - 100);
+          setFullRows(combined.slice(drop));
+          setSessionWindowStart(sessionWindowStart + drop);
           setHistoryShown(20);
         } catch (err) {}
         finally { setLoadingNewer(false); }
@@ -1251,8 +1264,8 @@ window.__ModuleLoader__.load({
           if (!d || !d.ok) return;
           const older = (d.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step }));
           if (!older.length) return;
-          const keep = Math.max(0, fullRows.length - older.length);
-          setFullRows(older.concat(fullRows.slice(0, keep)));
+          const combined = older.concat(fullRows);
+          setFullRows(combined.length > 100 ? combined.slice(0, 100) : combined);
           setSessionWindowStart(Math.max(0, Number(d.start) || (sessionWindowStart - older.length)));
           setHistoryShown(20);
         } catch (err) {}
@@ -1297,11 +1310,13 @@ window.__ModuleLoader__.load({
       }
       const fullLoaded = !!fullRows;
       const effectivePeriodRows = isTotal ? allViewRows.filter((row) => inPeriod(row.time, viewPeriod)) : periodRows;
-      const effectiveSessionTotal = fullLoaded ? allViewRows.reduce((sum, row) => sum + row.cost, 0) : sessionTotal;
+      const effectiveSessionTotal = fullSessionTotalCost > 0
+        ? fullSessionTotalCost
+        : (Number.isFinite(Number(sessionTotal)) ? Number(sessionTotal) : (fullLoaded ? allViewRows.reduce((sum, row) => sum + row.cost, 0) : 0));
       const viewCost = isTotal
-        ? (fullLoaded
-          ? effectivePeriodRows.reduce((sum, row) => sum + row.cost, 0)
-          : (viewPeriod === period && Number.isFinite(Number(totalUsage)) ? Number(totalUsage) : effectivePeriodRows.reduce((sum, row) => sum + row.cost, 0)))
+        ? (fullPeriodTotals && Number.isFinite(Number(fullPeriodTotals[viewPeriod]))
+          ? Number(fullPeriodTotals[viewPeriod])
+          : (fullLoaded ? effectivePeriodRows.reduce((sum, row) => sum + row.cost, 0) : (viewPeriod === period && Number.isFinite(Number(totalUsage)) ? Number(totalUsage) : 0)))
         : cost;
       const innerCap = isTotal ? prefs.totalInnerCap : prefs.messageInnerCap;
       const innerMin = isTotal ? prefs.totalInnerMin : prefs.messageInnerMin;
