@@ -1155,6 +1155,7 @@ window.__ModuleLoader__.load({
       const tipX = tipPoint ? (tip.index - start) * step + step / 2 : 0;
       const tipY = tipPoint ? plotTop + (1 - Math.min(1, Math.max(0, (Number(tipPoint.cost) || 0) / max))) * plotH : 0;
       const tipAbs = tipPoint ? windowStart + tip.index + 1 : 0;
+      const displayAbs = n ? (tipPoint ? (windowStart + tip.index + 1) : (windowStart + start + Math.min(pageSize, n - start))) : 0;
       const tooltip = tipPoint ? h('div', { className: 'uc-trend-tip', style: { left: Math.max(76, Math.min(tipX, Math.max(76, width - 76))), top: Math.max(0, tipY - 64) } },
         h('div', { className: 'uc-trend-tip-label' }, tipPoint.label || ''),
         h('div', { className: 'uc-trend-tip-index' }, '第 ' + tipAbs + ' 条 / 共 ' + totalCount + ' 条'),
@@ -1185,7 +1186,7 @@ window.__ModuleLoader__.load({
           (!n || loading) ? h('div', { className: 'uc-trend-empty' }, loading ? '正在加载消息折线…' : emptyText) : null),
         h('div', { className: 'uc-trend-controls' },
           h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingOlder || (start <= 0 && (windowStart <= 0 || !onLoadOlder)), onClick: older, 'aria-label': '查看更早的消息' }, loadingOlder ? '加载中…' : '‹ 更早'),
-          h('span', { className: 'uc-trend-span' }, n ? ('第 ' + (windowStart + start + 1) + ' 条 / 共 ' + totalCount + ' 条') : '0 条'),
+          h('span', { className: 'uc-trend-span' }, n ? ('第 ' + displayAbs + ' 条 / 共 ' + totalCount + ' 条') : '0 条'),
           h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingNewer || (start >= maxStart && (currentWindowEnd >= totalCount || !onLoadNewer)), onClick: newer, 'aria-label': '查看更新的消息' }, loadingNewer ? '加载中…' : '更新 ›')));
     }
     function DetailDialog({ kind, detail, prefs, sessionId, messageId, messageTime, cost, totalUsage, sessionTotal, balance, balanceKnown, period, periodRows, allRows, currency, fxRate, onClose, onSettings }) {
@@ -1428,7 +1429,7 @@ window.__ModuleLoader__.load({
         if (el.scrollHeight - el.scrollTop - el.clientHeight <= 32) setHistoryShown((v) => Math.min(historySource.length, v + 20));
       }
       const historyPane = h('div', null,
-        h('div', { className: 'uc-hint', style: { marginTop: 0, marginBottom: 8 } }, fullLoading ? '正在读取完整会话的全部消息…' : '第 ' + (sessionWindowStart + 1) + ' 条 / 共 ' + (fullSessionTotal || historySource.length) + ' 条 · 滚到底部继续加载；居左按钮可看更早的 20 条。'),
+        h('div', { className: 'uc-hint', style: { marginTop: 0, marginBottom: 8 } }, fullLoading ? '正在读取完整会话的全部消息…' : '第 ' + (sessionWindowStart + historySource.length) + ' 条 / 共 ' + (fullSessionTotal || historySource.length) + ' 条 · 滚到底部继续加载；居左按钮可看更早的 20 条。'),
         h('div', { style: { display: 'flex', alignItems: 'center', marginBottom: 8 } },
           historySource.length > 0 && sessionWindowStart > 0 ? h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingOlder, onClick: loadOlderSession }, loadingOlder ? '加载中…' : '‹ 更早20条') : null),
         historySource.length === 0 ? h('div', { className: 'uc-hint' }, '还没有可统计的消息。') : h('div', { onScroll: loadMoreHistory, style: { display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 360, overflowY: 'auto' } },
