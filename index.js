@@ -43,6 +43,8 @@ function readJson(req, limit = 16 * 1024) {
 const PREFS_PATH = path.join(DSH_HOME, 'dsh-usage-cost-prefs.json');
 const MEMORY_DIR = path.join(DSH_HOME, 'dsh-usage-cost-memory');
 const fullSessionCache = new Map();
+const memoryCache = new Map();
+const memoryIndexCache = new Map();
 const DEFAULT_PREFS = {
   messageInnerMin: 0.25, messageInnerCap: 5,
   messageOuterMin: 1, messageOuterCap: 100,
@@ -636,10 +638,82 @@ export function apply(ctx) {
   function memoryPath(id) { return path.join(MEMORY_DIR, encodeURIComponent(String(id)) + '.json'); }
   function readMemory(id) {
     try {
-      const data = JSON.parse(fs.readFileSync(memoryPath(id), 'utf8'));
-      if (data && data.version === 2 && Array.isArray(data.messages)) return data;
+      const file = memoryPath(id);
+      const st = fs.statSync(file);
+      const cached = memoryCache.get(id);
+      if (cached && cached.mtimeMs === st.mtimeMs) return cached.data;
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (data && data.version === 2 && Array.isArray(data.messages)) {
+        memoryCache.set(id, { mtimeMs: st.mtimeMs, data });
+        return data;
+      }
     } catch (err) {}
     return null;
+  }
+  function indexPath(id) { return path.join(MEMORY_DIR, encodeURIComponent(String(id)) + '.index.json'); }
+  function indexFromMemory(mem) {
+    return {
+      version: 1, at: mem.at || Date.now(), id: mem.id, title: mem.title || '未命名会话',
+      createdAt: mem.createdAt || 0, cwd: mem.cwd || '',
+      totalCost: Number(mem.totalCost) || 0, messageCount: Number(mem.messageCount) || 0,
+      tokens: Number(mem.tokens) || 0, dailyTotals: mem.dailyTotals || {},
+      messages: (mem.messages || []).slice(-100),
+    };
+  }
+  function writeIndex(id, data) {
+    try {
+      fs.mkdirSync(MEMORY_DIR, { recursive: true });
+      const file = indexPath(id);
+      fs.writeFileSync(file, JSON.stringify(data), { mode: 0o600 });
+      let mtimeMs = 0;
+      try { mtimeMs = fs.statSync(file).mtimeMs; } catch (err) {}
+      memoryIndexCache.set(id, { mtimeMs, data });
+    } catch (err) {}
+  }
+  function readIndex(id) {
+    try {
+      const file = indexPath(id);
+      const st = fs.statSync(file);
+      const cached = memoryIndexCache.get(id);
+      if (cached && cached.mtimeMs === st.mtimeMs) return cached.data;
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (data && data.version === 1 && Array.isArray(data.messages)) {
+        memoryIndexCache.set(id, { mtimeMs: st.mtimeMs, data });
+        return data;
+      }
+    } catch (err) {}
+    return null;
+  }
+  async function readSessionIndex(record) {
+    const id = record.header && record.header.id;
+    if (!id) return null;
+    if (!record.live) {
+      const idx = readIndex(id);
+      if (idx) return idx;
+      const mem = readMemory(id);
+      if (mem) {
+        const idx2 = indexFromMemory(mem);
+        writeIndex(id, idx2);
+        return idx2;
+      }
+    }
+    const usage = await readSessionUsage(record);
+    if (!usage) return null;
+    const idx = indexFromMemory(usage);
+    writeIndex(id, idx);
+    return idx;
+  }
+  function storeMemory(id, data) {
+    try {
+      fs.mkdirSync(MEMORY_DIR, { recursive: true });
+      const file = memoryPath(id);
+      fs.writeFileSync(file, JSON.stringify(data), { mode: 0o600 });
+      let mtimeMs = 0;
+      try { mtimeMs = fs.statSync(file).mtimeMs; } catch (err) {}
+      memoryCache.set(id, { mtimeMs, data });
+      writeIndex(id, indexFromMemory(data));
+    } catch (err) {}
+    return data;
   }
   function memoryFromUsage(usage) {
     const messages = usage.messages || [];
@@ -670,8 +744,7 @@ export function apply(ctx) {
   }
   function writeMemory(usage) {
     try {
-      fs.mkdirSync(MEMORY_DIR, { recursive: true });
-      fs.writeFileSync(memoryPath(usage.id), JSON.stringify(memoryFromUsage(usage)), { mode: 0o600 });
+      storeMemory(usage.id, memoryFromUsage(usage));
     } catch (err) {}
   }
   async function readSessionUsageExact(record) {
@@ -725,10 +798,7 @@ export function apply(ctx) {
     const exact = await readSessionUsageExact(record);
     if (!exact) return null;
     const memory = memoryFromUsage(exact);
-    try {
-      fs.mkdirSync(MEMORY_DIR, { recursive: true });
-      fs.writeFileSync(memoryPath(exact.id), JSON.stringify(memory), { mode: 0o600 });
-    } catch (err) {}
+    storeMemory(exact.id, memory);
     return {
       ...exact, totalCost: memory.totalCost, messageCount: memory.messageCount,
       tokens: memory.tokens, dailyTotals: memory.dailyTotals,
@@ -748,7 +818,7 @@ export function apply(ctx) {
   let usageCache = { at: 0, promise: null, data: null };
   async function loadAllSessionUsage(force) {
     if (!sessionQuery) throw new Error('sessionQuery unavailable');
-    if (!force && usageCache.data && Date.now() - usageCache.at < 30_000) return usageCache.data;
+    if (!force && usageCache.data && Date.now() - usageCache.at < 120_000) return usageCache.data;
     if (usageCache.promise) return usageCache.promise;
     usageCache.promise = (async () => {
       const records = await sessionQuery.listSessions();
@@ -765,7 +835,7 @@ export function apply(ctx) {
         let messageCount = 0;
         let estimated = true;
         let tokens = 0;
-        const usage = await readSessionUsage(record);
+        const usage = record.live ? await readSessionUsage(record) : await readSessionIndex(record);
         if (usage) {
           title = usage.title || title;
           const vals = usage.messages || [];
@@ -856,7 +926,7 @@ export function apply(ctx) {
           const i = index++;
           if (i >= records.length) return;
           try {
-            const usage = await readSessionUsage(records[i]);
+            const usage = records[i].live ? await readSessionUsage(records[i]) : await readSessionIndex(records[i]);
             if (!usage) continue;
             messageTotal += Number.isFinite(Number(usage.messageCount)) ? Number(usage.messageCount) : usage.messages.length;
             const dayKeyAt = (offset) => usageDateKey(Date.now() - offset * 24 * 3600 * 1000);
@@ -946,10 +1016,10 @@ export function apply(ctx) {
         const id = url.searchParams.get('session');
         if (id) {
           const record = (await sessionQuery.listSessions()).find((r) => r.header && r.header.id === id);
-          const session = record ? await readSessionUsage(record) : null;
-          if (!session) { sendJson(res, 404, { ok: false, error: '会话不存在或没有用量' }); return; }
           const rawLimit = Number(url.searchParams.get('limit'));
           const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 0;
+          const session = record ? ((!record.live && limit > 0) ? await readSessionIndex(record) : await readSessionUsage(record)) : null;
+          if (!session) { sendJson(res, 404, { ok: false, error: '会话不存在或没有用量' }); return; }
           const messages = limit ? session.messages.slice(-limit) : session.messages;
           const allCost = Number.isFinite(Number(session.totalCost)) ? Number(session.totalCost) : session.messages.reduce((a, m) => a + (Number(m.cost) || 0), 0);
           const daily = session.dailyTotals || {};

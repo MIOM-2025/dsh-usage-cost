@@ -738,7 +738,7 @@ window.__ModuleLoader__.load({
     const CSS = `
       .uc-overlay{position:fixed;inset:0;z-index:4000;background:rgba(0,0,0,.58);display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto}
       .uc-overlay-topright{align-items:flex-start;justify-content:flex-end;padding:calc(env(safe-area-inset-top,0px) + 12px) calc(env(safe-area-inset-right,0px) + 12px) 12px 12px}
-      .uc-sheet{width:min(430px,94vw);max-height:92vh;overflow:auto;box-sizing:border-box;background:#1a1b1e;border:1px solid #2c2d32;border-radius:18px;padding:16px 16px 18px;color:#e7e8ea;font-size:13px;line-height:1.55;box-shadow:0 24px 70px rgba(0,0,0,.55);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+      .uc-sheet{width:min(430px,94vw);max-height:92vh;overflow:auto;box-sizing:border-box;background:#1a1b1e;border:1px solid #2c2d32;border-radius:18px;padding:24px 18px 20px;color:#e7e8ea;font-size:13px;line-height:1.55;box-shadow:0 24px 70px rgba(0,0,0,.55);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
       .uc-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
       .uc-title{font-size:15px;font-weight:650}
       .uc-sub{font-size:11.5px;color:#8d8f95;margin-top:2px}
@@ -1402,7 +1402,7 @@ window.__ModuleLoader__.load({
           error ? h('div', { className: 'uc-hint', style: { color: '#f2545b' } }, '读取失败：' + error) : null,
           !data && !error ? h('div', { className: 'uc-hint' }, '正在读取这条消息…') : null,
           selected ? h('div', null,
-            h('div', { className: 'uc-section' }, '玩家当时说的话'),
+            h('div', { className: 'uc-section' }, '用户当时说的话'),
             h('div', { className: 'uc-usertext' }, userText),
             h('div', { className: 'uc-card', style: { marginTop: 8 } },
               h('div', { className: 'uc-drow' }, h('span', null, '这条消息合计'), h('span', null, fmtCost(selected.cost, currency, fxRate))),
