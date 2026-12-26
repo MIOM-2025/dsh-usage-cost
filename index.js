@@ -41,6 +41,7 @@ function readJson(req, limit = 16 * 1024) {
 }
 
 const PREFS_PATH = path.join(DSH_HOME, 'dsh-usage-cost-prefs.json');
+const MEMORY_DIR = path.join(DSH_HOME, 'dsh-usage-cost-memory');
 const DEFAULT_PREFS = {
   messageInnerMin: 0.25, messageInnerCap: 5,
   messageOuterMin: 1, messageOuterCap: 100,
@@ -619,7 +620,48 @@ export function apply(ctx) {
     }
     return { title, messages };
   }
-  async function readSessionUsage(record) {
+  function memoryPath(id) { return path.join(MEMORY_DIR, encodeURIComponent(String(id)) + '.json'); }
+  function readMemory(id) {
+    try {
+      const data = JSON.parse(fs.readFileSync(memoryPath(id), 'utf8'));
+      if (data && data.version === 1 && Array.isArray(data.messages)) return data;
+    } catch (err) {}
+    return null;
+  }
+  function memoryFromUsage(usage) {
+    const messages = usage.messages || [];
+    const dailyTotals = {};
+    let totalCost = 0;
+    let tokens = 0;
+    for (const m of messages) {
+      const cost = Number(m.cost) || 0;
+      totalCost += cost;
+      tokens += Number(m.tokens) || 0;
+      const key = usageDateKey(Number(m.time) || 0);
+      dailyTotals[key] = (dailyTotals[key] || 0) + cost;
+    }
+    const recent = messages.slice().sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0)).slice(-100);
+    return {
+      version: 1, at: Date.now(), id: usage.id, title: usage.title || '未命名会话',
+      createdAt: usage.createdAt || 0, cwd: usage.cwd || '',
+      totalCost, messageCount: messages.length, tokens, dailyTotals, messages: recent,
+    };
+  }
+  function sessionUsageFromMemory(mem) {
+    return {
+      id: mem.id, title: mem.title || '未命名会话', createdAt: mem.createdAt || 0, cwd: mem.cwd || '',
+      messages: mem.messages || [], totalCost: Number(mem.totalCost) || 0,
+      messageCount: Number(mem.messageCount) || 0, tokens: Number(mem.tokens) || 0,
+      dailyTotals: mem.dailyTotals || null, fromMemory: true,
+    };
+  }
+  function writeMemory(usage) {
+    try {
+      fs.mkdirSync(MEMORY_DIR, { recursive: true });
+      fs.writeFileSync(memoryPath(usage.id), JSON.stringify(memoryFromUsage(usage)), { mode: 0o600 });
+    } catch (err) {}
+  }
+  async function readSessionUsageExact(record) {
     const id = record.header && record.header.id;
     if (!id) return null;
     try {
@@ -635,6 +677,25 @@ export function apply(ctx) {
     } catch (err) {
       return null;
     }
+  }
+  async function readSessionUsage(record) {
+    const id = record.header && record.header.id;
+    if (!id) return null;
+    if (!record.live) {
+      const mem = readMemory(id);
+      if (mem) return sessionUsageFromMemory(mem);
+    }
+    const exact = await readSessionUsageExact(record);
+    if (!exact) return null;
+    const memory = memoryFromUsage(exact);
+    try {
+      fs.mkdirSync(MEMORY_DIR, { recursive: true });
+      fs.writeFileSync(memoryPath(exact.id), JSON.stringify(memory), { mode: 0o600 });
+    } catch (err) {}
+    return {
+      ...exact, totalCost: memory.totalCost, messageCount: memory.messageCount,
+      tokens: memory.tokens, dailyTotals: memory.dailyTotals,
+    };
   }
 
   function estimateUsageCost(tokens, model) {
@@ -667,16 +728,19 @@ export function apply(ctx) {
         let messageCount = 0;
         let estimated = true;
         let tokens = 0;
-        if (record.live) {
-          const exact = await readSessionUsage(record);
-          if (exact) {
-            title = exact.title;
-            const vals = exact.messages;
-            totalCost = vals.reduce((a, m) => a + m.cost, 0);
+        const usage = await readSessionUsage(record);
+        if (usage) {
+          title = usage.title || title;
+          const vals = usage.messages || [];
+          totalCost = Number.isFinite(Number(usage.totalCost)) ? Number(usage.totalCost) : vals.reduce((a, m) => a + m.cost, 0);
+          messageCount = Number.isFinite(Number(usage.messageCount)) ? Number(usage.messageCount) : vals.length;
+          tokens = Number.isFinite(Number(usage.tokens)) ? Number(usage.tokens) : vals.reduce((a, m) => a + m.tokens, 0);
+          estimated = false;
+          if (usage.dailyTotals && typeof usage.dailyTotals === 'object') {
+            for (const [dayKey, cost] of Object.entries(usage.dailyTotals)) dayTotals.set(dayKey, (dayTotals.get(dayKey) || 0) + (Number(cost) || 0));
+            todayCost = dayTotals.get(todayKey) || 0;
+          } else {
             todayCost = vals.filter((m) => usageDateKey(m.time) === todayKey).reduce((a, m) => a + m.cost, 0);
-            messageCount = vals.length;
-            tokens = vals.reduce((a, m) => a + m.tokens, 0);
-            estimated = false;
             for (const m of vals) {
               const dayKey = usageDateKey(m.time);
               dayTotals.set(dayKey, (dayTotals.get(dayKey) || 0) + m.cost);
@@ -755,13 +819,27 @@ export function apply(ctx) {
           try {
             const usage = await readSessionUsage(records[i]);
             if (!usage) continue;
+            const dayKeyAt = (offset) => usageDateKey(Date.now() - offset * 24 * 3600 * 1000);
+            if (usage.dailyTotals && typeof usage.dailyTotals === 'object') {
+              for (const [dayKey, cost] of Object.entries(usage.dailyTotals)) {
+                const c = Number(cost) || 0;
+                if (dayKey === dayKeyAt(0)) totals.day += c;
+                if ([0,1,2,3,4,5,6].some((o) => dayKey === dayKeyAt(o))) totals.week += c;
+                if (Array.from({ length: 30 }, (_, o) => dayKeyAt(o)).includes(dayKey)) totals.month += c;
+              }
+            } else {
+              for (const m of usage.messages) {
+                const t = Number(m.time) || 0;
+                if (!t || t > now + 60_000) continue;
+                const age = now - t;
+                if (age <= 30 * 24 * 3600 * 1000) totals.month += m.cost;
+                if (age <= 7 * 24 * 3600 * 1000) totals.week += m.cost;
+                if (age <= 24 * 3600 * 1000) totals.day += m.cost;
+              }
+            }
             for (const m of usage.messages) {
               const t = Number(m.time) || 0;
               if (!t || t > now + 60_000) continue;
-              const age = now - t;
-              if (age <= 30 * 24 * 3600 * 1000) totals.month += m.cost;
-              if (age <= 7 * 24 * 3600 * 1000) totals.week += m.cost;
-              if (age <= 24 * 3600 * 1000) totals.day += m.cost;
               messages.push({
                 sessionId: usage.id, sessionTitle: usage.title || '未命名会话',
                 messageId: m.id || null, turn: m.turn, step: m.step, time: t,
