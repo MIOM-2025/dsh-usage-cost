@@ -812,6 +812,7 @@ window.__ModuleLoader__.load({
       @keyframes ucTrendOut{to{opacity:0;transform:scale(.12)}}
       .uc-trend-tip{position:absolute;z-index:3;width:158px;box-sizing:border-box;padding:7px 9px;border-radius:8px;border:1px solid #34363c;background:#0e1116;color:#e7e8ea;font-size:10.5px;line-height:1.45;box-shadow:0 8px 24px rgba(0,0,0,.45);pointer-events:none;transform:translateX(-50%)}
       .uc-trend-tip-label{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .uc-trend-tip-index{opacity:.55;font-size:10px;margin-top:2px;font-variant-numeric:tabular-nums}
       .uc-trend-tip-cost{font-size:12px;font-weight:650;color:#8fc7ff;margin:2px 0;font-variant-numeric:tabular-nums}
       .uc-trend-tip-detail{opacity:.62;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .uc-trend-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:inherit;opacity:.45;font-size:11.5px;pointer-events:none}
@@ -849,7 +850,11 @@ window.__ModuleLoader__.load({
       const [gaugeOpen, setGaugeOpen] = useState(false);
       const [allPeriodTotals, setAllPeriodTotals] = useState(null);
       const [trendData, setTrendData] = useState(null);
+      const [trendWindow, setTrendWindow] = useState([]);
+      const [trendTotal, setTrendTotal] = useState(0);
+      const [trendWindowStart, setTrendWindowStart] = useState(0);
       const [trendLoading, setTrendLoading] = useState(true);
+      const [trendLoadingOlder, setTrendLoadingOlder] = useState(false);
       useEffect(() => {
         let alive = true;
         setLoading(true);
@@ -866,8 +871,17 @@ window.__ModuleLoader__.load({
         setTrendLoading(true);
         fetch('/dsh-usage-cost/trend', { cache: 'no-store' })
           .then((r) => r.json().catch(() => ({ ok: false })))
-          .then((d) => { if (alive) setTrendData(d && d.ok && Array.isArray(d.messages) ? d.messages : []); })
-          .catch(() => { if (alive) setTrendData([]); })
+          .then((d) => {
+            if (!alive) return;
+            const all = d && d.ok && Array.isArray(d.messages) ? d.messages : [];
+            const total = Number(d && d.ok ? d.totalCount : 0) || all.length;
+            const window = all.slice(-100);
+            setTrendData(all);
+            setTrendWindow(window);
+            setTrendTotal(total);
+            setTrendWindowStart(Math.max(0, total - window.length));
+          })
+          .catch(() => { if (alive) { setTrendData([]); setTrendWindow([]); setTrendTotal(0); setTrendWindowStart(0); } })
           .finally(() => { if (alive) setTrendLoading(false); });
         return () => { alive = false; };
       }, []);
@@ -950,7 +964,21 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', onClick: () => setGaugeOpen(true), style: { position: 'absolute', top: 8, right: 8, border: '1px solid rgba(128,128,128,.35)', background: 'transparent', color: 'inherit', borderRadius: 8, padding: '4px 9px', font: 'inherit', fontSize: 11.5, cursor: 'pointer', opacity: 0.85 } }, '设置'),
         h(DualGauge, { innerFrac: ringFrac, outerFrac: balanceFrac, innerToneName: gaugeInnerTone, outerToneName: gaugeOuterTone, innerLabel: innerLabelText, outerLabel: outerLabelText, periodTag: periodTagChar(period), currency }));
 
-      const trendRows = trendData ? trendData.filter((m) => inPeriod(m.time, period)) : [];
+      async function loadOlderTrend() {
+        if (trendLoadingOlder || trendWindowStart <= 0) return;
+        setTrendLoadingOlder(true);
+        try {
+          const r = await fetch('/dsh-usage-cost/trend-window?before=' + trendWindowStart + '&limit=20', { cache: 'no-store' });
+          const d = await r.json().catch(() => ({ ok: false }));
+          if (!d || !d.ok) return;
+          const older = d.messages || [];
+          if (!older.length) return;
+          setTrendWindow((prev) => older.concat(prev.slice(0, Math.max(0, prev.length - older.length))));
+          setTrendWindowStart(Math.max(0, Number(d.start) || (trendWindowStart - older.length)));
+        } catch (err) {}
+        finally { setTrendLoadingOlder(false); }
+      }
+      const trendRows = trendWindow.filter((m) => inPeriod(m.time, period));
       const trendBuckets = costBuckets(trendRows);
       const trendPeakShare = trendBuckets.total > 0 ? trendBuckets.peak / trendBuckets.total * 100 : 0;
       const trendPoints = trendRows.map((m) => ({
@@ -972,7 +1000,9 @@ window.__ModuleLoader__.load({
       const trendCard = h('div', { style: { ...cardStyle, marginBottom: 10 } },
         h(UsageTrendChart, {
           points: trendPoints, currency, fxRate, title: '每条消息用量', subtitle: '全部会话 · 最近',
-          initialAtEnd: true, loading: trendLoading, emptyText: '本周期还没有消息。', height: 150,
+          loading: trendLoading, emptyText: '本周期还没有消息。', height: 150,
+          totalCount: trendTotal || trendPoints.length, windowStart: trendWindowStart,
+          onLoadOlder: loadOlderTrend, loadingOlder: trendLoadingOlder,
         }));
       const rows = sessions.map((session) => {
         const open = openId === session.id;
@@ -1037,13 +1067,14 @@ window.__ModuleLoader__.load({
       const n = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10;
       return n * exp;
     }
-    function UsageTrendChart({ points, currency, fxRate, title, subtitle, loading = false, emptyText = '暂无消息', height = 128, pageSize = 20, stepSize = 12 }) {
+    function UsageTrendChart({ points, currency, fxRate, title, subtitle, loading = false, emptyText = '暂无消息', height = 128, pageSize = 20, stepSize = 12, totalCount = 0, windowStart = 0, onLoadOlder = null, loadingOlder = false }) {
       const list = Array.isArray(points) ? points.slice(-100) : [];
       const n = list.length;
       const dataKey = n + ':' + (n ? String(list[0] && list[0].time || '') + ':' + String(list[n - 1] && list[n - 1].time || '') : '');
       const maxStart = Math.max(0, n - pageSize);
       const plotRef = useRef(null);
       const pressRef = useRef(null);
+      const prevWindowStartRef = useRef(windowStart);
       const [width, setWidth] = useState(0);
       const [start, setStart] = useState(maxStart);
       const [tip, setTip] = useState(null);
@@ -1087,10 +1118,12 @@ window.__ModuleLoader__.load({
         return () => { if (ro) ro.disconnect(); window.removeEventListener('resize', measure); };
       }, []);
       useEffect(() => {
-        setStart(maxStart);
+        const movedOlder = windowStart < prevWindowStartRef.current;
+        setStart(movedOlder ? 0 : maxStart);
         setTip(null);
         pressRef.current = false;
-      }, [dataKey, maxStart]);
+        prevWindowStartRef.current = windowStart;
+      }, [dataKey, maxStart, windowStart]);
       const rendered = visible.map((p, j) => {
         const x = j * step + step / 2;
         const y = plotTop + (1 - Math.min(1, Math.max(0, (Number(p.cost) || 0) / max))) * plotH;
@@ -1100,11 +1133,17 @@ window.__ModuleLoader__.load({
       const tipPoint = tip && tip.index >= start && tip.index < start + pageSize ? list[tip.index] : null;
       const tipX = tipPoint ? (tip.index - start) * step + step / 2 : 0;
       const tipY = tipPoint ? plotTop + (1 - Math.min(1, Math.max(0, (Number(tipPoint.cost) || 0) / max))) * plotH : 0;
+      const tipAbs = tipPoint ? windowStart + tip.index + 1 : 0;
       const tooltip = tipPoint ? h('div', { className: 'uc-trend-tip', style: { left: Math.max(76, Math.min(tipX, Math.max(76, width - 76))), top: Math.max(0, tipY - 64) } },
         h('div', { className: 'uc-trend-tip-label' }, tipPoint.label || ''),
+        h('div', { className: 'uc-trend-tip-index' }, '第 ' + tipAbs + ' 条 / 共 ' + totalCount + ' 条'),
         h('div', { className: 'uc-trend-tip-cost' }, fc(tipPoint.cost)),
         tipPoint.detail ? h('div', { className: 'uc-trend-tip-detail' }, tipPoint.detail) : null) : null;
-      function older() { setTip(null); setStart((s) => Math.max(0, s - stepSize)); }
+      function older() {
+        setTip(null);
+        if (start > 0) setStart((s) => Math.max(0, s - stepSize));
+        else if (windowStart > 0 && onLoadOlder && !loadingOlder) onLoadOlder();
+      }
       function newer() { setTip(null); setStart((s) => Math.min(maxStart, s + stepSize)); }
       return h('div', { className: 'uc-trend' },
         h('div', { className: 'uc-trend-head' },
@@ -1120,9 +1159,9 @@ window.__ModuleLoader__.load({
           tooltip,
           (!n || loading) ? h('div', { className: 'uc-trend-empty' }, loading ? '正在加载消息折线…' : emptyText) : null),
         h('div', { className: 'uc-trend-controls' },
-          h('button', { type: 'button', className: 'uc-trend-btn', disabled: start <= 0, onClick: older, 'aria-label': '查看更早的 12 条' }, '‹ 更早'),
-          h('span', { className: 'uc-trend-span' }, n ? (Math.min(n, start + pageSize) + ' / ' + n + ' 条 · 向左→最近') : '0 条'),
-          h('button', { type: 'button', className: 'uc-trend-btn', disabled: start >= maxStart, onClick: newer, 'aria-label': '查看更新的 12 条' }, '更新 ›')));
+          h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingOlder || (start <= 0 && (windowStart <= 0 || !onLoadOlder)), onClick: older, 'aria-label': '查看更早的消息' }, loadingOlder ? '加载中…' : '‹ 更早'),
+          h('span', { className: 'uc-trend-span' }, n ? ('第 ' + (windowStart + start + 1) + ' 条 / 共 ' + totalCount + ' 条') : '0 条'),
+          h('button', { type: 'button', className: 'uc-trend-btn', disabled: start >= maxStart, onClick: newer, 'aria-label': '查看更新的消息' }, '更新 ›')));
     }
     function DetailDialog({ kind, detail, prefs, sessionId, messageId, messageTime, cost, totalUsage, sessionTotal, balance, balanceKnown, period, periodRows, allRows, currency, fxRate, onClose, onSettings }) {
       const [tab, setTab] = useState('detail');
@@ -1131,6 +1170,9 @@ window.__ModuleLoader__.load({
       const fm = (v) => fmtMoney(v, currency, fxRate);
       const [fullRows, setFullRows] = useState(null);
       const [fullLoading, setFullLoading] = useState(false);
+      const [fullSessionTotal, setFullSessionTotal] = useState(0);
+      const [sessionWindowStart, setSessionWindowStart] = useState(0);
+      const [loadingOlder, setLoadingOlder] = useState(false);
       const [historyShown, setHistoryShown] = useState(20);
       const isTotal = kind === 'total';
       useEffect(() => { setHistoryShown(20); }, [tab, fullRows]);
@@ -1140,7 +1182,14 @@ window.__ModuleLoader__.load({
         setFullLoading(true);
         fetch('/dsh-usage-cost/usage?session=' + encodeURIComponent(sessionId), { cache: 'no-store' })
           .then((r) => r.json().catch(() => ({ ok: false })))
-          .then((d) => { if (alive && d && d.ok !== false && d.session) setFullRows((d.session.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step }))); })
+          .then((d) => {
+            if (!alive || !d || d.ok === false || !d.session) return;
+            const msgs = d.session.messages || [];
+            setFullRows(msgs.map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step })));
+            const total = Number(d.session.totalCount) || msgs.length;
+            setFullSessionTotal(total);
+            setSessionWindowStart(Math.max(0, total - msgs.length));
+          })
           .catch(() => {})
           .finally(() => { if (alive) setFullLoading(false); });
         return () => { alive = false; };
@@ -1148,6 +1197,22 @@ window.__ModuleLoader__.load({
       const nodeKeyById = new Map((allRows || []).map((row) => [row.messageId, row.nodeKey]));
       const historyRows = fullRows ? fullRows.map((row) => ({ ...row, nodeKey: row.nodeKey || nodeKeyById.get(row.messageId) || null })) : allRows;
       const allViewRows = fullRows || allRows;
+      async function loadOlderSession() {
+        if (!sessionId || loadingOlder || sessionWindowStart <= 0 || !fullRows) return;
+        setLoadingOlder(true);
+        try {
+          const r = await fetch('/dsh-usage-cost/session-window?session=' + encodeURIComponent(sessionId) + '&before=' + sessionWindowStart + '&limit=20', { cache: 'no-store' });
+          const d = await r.json().catch(() => ({ ok: false }));
+          if (!d || !d.ok) return;
+          const older = (d.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step }));
+          if (!older.length) return;
+          const keep = Math.max(0, fullRows.length - older.length);
+          setFullRows(older.concat(fullRows.slice(0, keep)));
+          setSessionWindowStart(Math.max(0, Number(d.start) || (sessionWindowStart - older.length)));
+          setHistoryShown(20);
+        } catch (err) {}
+        finally { setLoadingOlder(false); }
+      }
       async function jumpToMessage(nodeKey) {
         if (!nodeKey) return;
         const esc = String(nodeKey).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -1296,6 +1361,10 @@ window.__ModuleLoader__.load({
           h(UsageTrendChart, {
             points: trendPoints, currency, fxRate, title: trendTitle, subtitle: trendSubtitle,
             loading: trendLoading, emptyText: isTotal ? '本周期还没有消息。' : '这条消息还没有调用明细。',
+            totalCount: isTotal ? (fullSessionTotal || trendRows.length) : trendRows.length,
+            windowStart: isTotal ? sessionWindowStart : 0,
+            onLoadOlder: isTotal ? loadOlderSession : null,
+            loadingOlder: isTotal ? loadingOlder : false,
           })),
         detail ? h('div', { className: 'uc-section' }, '本条消息 · 最后一次调用明细') : null,
         detail ? h('div', { className: 'uc-card' },
@@ -1305,14 +1374,16 @@ window.__ModuleLoader__.load({
             h('div', { className: 'uc-drow' }, h('span', null, '输出'), h('span', null, fmtTokens(detail.out) + ' tok × ' + fmtUnitPrice(detail.prices.out[detail.peak ? 1 : 0], currency, fxRate) + '/M')),
             h('div', { className: 'uc-drow' }, h('span', null, '模型'), h('span', null, detail.info && detail.info.model ? detail.info.model : '—')))) : null,
       );
-      const historySource = historyRows.slice(-100);
+      const historySource = historyRows;
       const historyView = historySource.slice(0, historyShown);
       function loadMoreHistory(e) {
         const el = e.currentTarget;
         if (el.scrollHeight - el.scrollTop - el.clientHeight <= 32) setHistoryShown((v) => Math.min(historySource.length, v + 20));
       }
       const historyPane = h('div', null,
-        h('div', { className: 'uc-hint', style: { marginTop: 0, marginBottom: 8 } }, fullLoading ? '正在读取完整会话的全部消息…' : '每次显示 20 条；滚到底部加载下一批；最多保留最近 100 条（从旧到新）。点击消息行可跳到聊天里的那条消息。'),
+        h('div', { className: 'uc-hint', style: { marginTop: 0, marginBottom: 8 } }, fullLoading ? '正在读取完整会话的全部消息…' : '第 ' + (sessionWindowStart + 1) + ' 条 / 共 ' + (fullSessionTotal || historySource.length) + ' 条 · 滚到底部继续加载；居左按钮可看更早的 20 条。'),
+        h('div', { style: { display: 'flex', alignItems: 'center', marginBottom: 8 } },
+          historySource.length > 0 && sessionWindowStart > 0 ? h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingOlder, onClick: loadOlderSession }, loadingOlder ? '加载中…' : '‹ 更早20条') : null),
         historySource.length === 0 ? h('div', { className: 'uc-hint' }, '还没有可统计的消息。') : h('div', { onScroll: loadMoreHistory, style: { display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 360, overflowY: 'auto' } },
           historyView.map((row, idx) => h('div', { key: (row.messageId || 'm') + '-' + idx, title: row.nodeKey ? '跳到这条消息' : '这条消息尚未加载到聊天窗口', onClick: row.nodeKey ? () => { const key = row.nodeKey; onClose(); setTimeout(() => jumpToMessage(key), 80); } : undefined, style: { display: 'grid', gridTemplateColumns: '110px 54px 1fr 62px', gap: 6, alignItems: 'center', fontSize: 11.5, padding: '5px 0', borderBottom: '1px solid #25262a', cursor: row.nodeKey ? 'pointer' : 'default' } },
             h('span', { style: { color: '#8d8f95' } }, timeLabel(row.time)),

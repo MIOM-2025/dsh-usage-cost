@@ -1,6 +1,6 @@
 {
   "name": "dsh-usage-cost",
-  "version": "1.24.1",
+  "version": "1.24.2",
   "private": true,
   "description": "在每条助手消息和会话下方显示双量程 ¥ 小图标；自动量程、点击图标设置、会话级保存和 DSH 设置页。",
   "type": "module",

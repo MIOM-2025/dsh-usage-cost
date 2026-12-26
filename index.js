@@ -42,6 +42,7 @@ function readJson(req, limit = 16 * 1024) {
 
 const PREFS_PATH = path.join(DSH_HOME, 'dsh-usage-cost-prefs.json');
 const MEMORY_DIR = path.join(DSH_HOME, 'dsh-usage-cost-memory');
+const fullSessionCache = new Map();
 const DEFAULT_PREFS = {
   messageInnerMin: 0.25, messageInnerCap: 5,
   messageOuterMin: 1, messageOuterCap: 100,
@@ -678,6 +679,22 @@ export function apply(ctx) {
       return null;
     }
   }
+  async function loadFullSession(record) {
+    const id = record.header && record.header.id;
+    if (!id) return null;
+    if (!record.live) {
+      const cached = fullSessionCache.get(id);
+      if (cached && Date.now() - cached.at < 120000) return cached.data;
+    }
+    const exact = await readSessionUsageExact(record);
+    if (!exact) return null;
+    const data = { ...exact, totalCount: exact.messages.length, messageCount: exact.messages.length };
+    if (!record.live) {
+      fullSessionCache.set(id, { at: Date.now(), data });
+      if (fullSessionCache.size > 12) fullSessionCache.delete(fullSessionCache.keys().next().value);
+    }
+    return data;
+  }
   async function readSessionUsage(record) {
     const id = record.header && record.header.id;
     if (!id) return null;
@@ -787,7 +804,8 @@ export function apply(ctx) {
   // 仅在用户切换到一日/一周/一月时，才精确读取全部会话；默认“全部”走快速列表接口。
   const PERIOD_CACHE_PATH = path.join(DSH_HOME, 'dsh-usage-cost-periods.json');
   let allPeriodCache = { at: 0, promise: null, data: null };
-  let allMessageCache = { at: 0, data: null };
+  let allMessageCache = { at: 0, data: null, totalCount: 0 };
+  let allFullMessageCache = { at: 0, data: null };
   try {
     const raw = JSON.parse(fs.readFileSync(PERIOD_CACHE_PATH, 'utf8'));
     const data = raw && raw.data;
@@ -809,6 +827,7 @@ export function apply(ctx) {
       const records = (await sessionQuery.listSessions()).filter((r) => r.header);
       const totals = { day: 0, week: 0, month: 0 };
       const messages = [];
+      let messageTotal = 0;
       const now = Date.now();
       let index = 0;
       const concurrency = 10;
@@ -819,6 +838,7 @@ export function apply(ctx) {
           try {
             const usage = await readSessionUsage(records[i]);
             if (!usage) continue;
+            messageTotal += Number.isFinite(Number(usage.messageCount)) ? Number(usage.messageCount) : usage.messages.length;
             const dayKeyAt = (offset) => usageDateKey(Date.now() - offset * 24 * 3600 * 1000);
             if (usage.dailyTotals && typeof usage.dailyTotals === 'object') {
               for (const [dayKey, cost] of Object.entries(usage.dailyTotals)) {
@@ -851,7 +871,7 @@ export function apply(ctx) {
       }
       await Promise.all(Array.from({ length: Math.min(concurrency, records.length) }, () => worker()));
       messages.sort((a, b) => (a.time - b.time) || String(a.sessionId).localeCompare(String(b.sessionId)) || (Number(a.turn) - Number(b.turn)) || (Number(a.step) - Number(b.step)));
-      allMessageCache = { at: Date.now(), data: messages };
+      allMessageCache = { at: Date.now(), data: messages, totalCount: messageTotal };
       return totals;
     })();
     try {
@@ -884,7 +904,7 @@ export function apply(ctx) {
         if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
         if (!sessionQuery) { sendJson(res, 503, { ok: false, error: '会话查询服务不可用' }); return; }
         const messages = await loadAllTrend();
-        sendJson(res, 200, { ok: true, messages });
+        sendJson(res, 200, { ok: true, messages, totalCount: allMessageCache.totalCount || messages.length });
       } catch (err) {
         sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
       }
@@ -904,7 +924,7 @@ export function apply(ctx) {
           const record = (await sessionQuery.listSessions()).find((r) => r.header && r.header.id === id);
           const session = record ? await readSessionUsage(record) : null;
           if (!session) { sendJson(res, 404, { ok: false, error: '会话不存在或没有用量' }); return; }
-          sendJson(res, 200, { ok: true, session: { id: session.id, title: session.title, messages: session.messages } });
+          sendJson(res, 200, { ok: true, session: { id: session.id, title: session.title, messages: session.messages, totalCount: session.messageCount || session.messages.length } });
           return;
         }
         const period = url.searchParams.get('period');
@@ -924,6 +944,86 @@ export function apply(ctx) {
         // 打开用量页（默认全部）时，后台预热全部会话的日/周/月合计；这样之后切周期命中缓存。
         if (!allPeriodCache.data || Date.now() - allPeriodCache.at >= 300_000 || !allMessageCache.data || Date.now() - allMessageCache.at >= 300_000) loadAllPeriodTotals(true).catch(() => {});
         sendJson(res, 200, { ok: true, ...usageData });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
+      }
+    },
+  }));
+
+  ctx.effect(() => webServer.register({
+    kind: 'exact', path: '/dsh-usage-cost/session-window',
+    handler: async (req, res) => {
+      try {
+        if (!guard(req, res)) return;
+        if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+        if (!sessionQuery) { sendJson(res, 503, { ok: false, error: '会话查询服务不可用' }); return; }
+        const url = new URL(req.url || '/', 'http://localhost');
+        const id = url.searchParams.get('session');
+        if (!id) { sendJson(res, 400, { ok: false, error: 'session required' }); return; }
+        const record = (await sessionQuery.listSessions()).find((r) => r.header && r.header.id === id);
+        if (!record) { sendJson(res, 404, { ok: false, error: '会话不存在' }); return; }
+        const full = await loadFullSession(record);
+        if (!full) { sendJson(res, 404, { ok: false, error: '会话没有用量' }); return; }
+        const totalCount = full.messages.length;
+        const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit')) || 20));
+        const rawBefore = Number(url.searchParams.get('before'));
+        const before = Number.isFinite(rawBefore) ? Math.max(0, Math.min(totalCount, Math.floor(rawBefore))) : totalCount;
+        const start = Math.max(0, before - limit);
+        const messages = full.messages.slice(start, before);
+        sendJson(res, 200, { ok: true, messages, start, end: before, totalCount });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
+      }
+    },
+  }));
+
+  async function loadAllFullMessages() {
+    if (!sessionQuery) throw new Error('sessionQuery unavailable');
+    if (allFullMessageCache.data && Date.now() - allFullMessageCache.at < 300_000) return allFullMessageCache.data;
+    const records = (await sessionQuery.listSessions()).filter((r) => r.header);
+    const messages = [];
+    let index = 0;
+    const concurrency = 6;
+    async function worker() {
+      while (true) {
+        const i = index++;
+        if (i >= records.length) return;
+        try {
+          const usage = await loadFullSession(records[i]);
+          if (!usage) continue;
+          for (const m of usage.messages) {
+            const t = Number(m.time) || 0;
+            if (!t) continue;
+            messages.push({
+              sessionId: usage.id, sessionTitle: usage.title || '未命名会话',
+              messageId: m.id || null, turn: m.turn, step: m.step, time: t,
+              cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, nodeKey: m.nodeKey || null,
+            });
+          }
+        } catch (err) {}
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, records.length) }, () => worker()));
+    messages.sort((a, b) => (a.time - b.time) || String(a.sessionId).localeCompare(String(b.sessionId)) || (Number(a.turn) - Number(b.turn)) || (Number(a.step) - Number(b.step)));
+    allFullMessageCache = { at: Date.now(), data: messages };
+    return messages;
+  }
+
+  ctx.effect(() => webServer.register({
+    kind: 'exact', path: '/dsh-usage-cost/trend-window',
+    handler: async (req, res) => {
+      try {
+        if (!guard(req, res)) return;
+        if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+        if (!sessionQuery) { sendJson(res, 503, { ok: false, error: '会话查询服务不可用' }); return; }
+        const url = new URL(req.url || '/', 'http://localhost');
+        const messages = await loadAllFullMessages();
+        const totalCount = messages.length;
+        const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit')) || 20));
+        const rawBefore = Number(url.searchParams.get('before'));
+        const before = Number.isFinite(rawBefore) ? Math.max(0, Math.min(totalCount, Math.floor(rawBefore))) : totalCount;
+        const start = Math.max(0, before - limit);
+        sendJson(res, 200, { ok: true, messages: messages.slice(start, before), start, end: before, totalCount });
       } catch (err) {
         sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
       }
