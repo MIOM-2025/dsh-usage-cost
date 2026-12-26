@@ -1106,17 +1106,18 @@ window.__ModuleLoader__.load({
       const maxValue = list.reduce((m, p) => Math.max(m, Number(p.cost) || 0), 0);
       const max = n ? chartNiceMax(maxValue) : 1;
       const currentWindowEnd = windowEnd > 0 ? windowEnd : windowStart + n;
-      const step = width > 0 ? width / pageSize : 0;
       const visible = list.slice(start, start + pageSize);
+      const visibleCount = visible.length;
+      const pointGap = visibleCount > 1 ? width / (visibleCount - 1) : 0;
       const plotTop = 10;
       const plotBottom = 12;
       const plotH = Math.max(24, height - plotTop - plotBottom);
       function setTipAt(clientX) {
         const el = plotRef.current;
-        if (!el || !step || !n) return;
+        if (!el || !n || !visibleCount) return;
         const rect = el.getBoundingClientRect();
-        const local = Math.max(0, Math.min(pageSize - 1, Math.floor((clientX - rect.left) / step)));
-        const index = start + local;
+        const local = visibleCount <= 1 ? 0 : Math.round((clientX - rect.left) / pointGap);
+        const index = start + Math.max(0, Math.min(visibleCount - 1, local));
         if (index >= 0 && index < n) setTip({ index });
       }
       function startPress(e) {
@@ -1149,9 +1150,7 @@ window.__ModuleLoader__.load({
         pressRef.current = false;
         prevWindowStartRef.current = windowStart;
       }, [dataKey, maxStart, windowStart]);
-      const visibleCount = visible.length;
-      const rightAligned = visibleCount > 0 && visibleCount < pageSize;
-      const xAt = (j) => rightAligned ? (width - (visibleCount - 1 - j) * step) : (j * step + step / 2);
+      const xAt = (j) => visibleCount <= 1 ? width : j * pointGap;
       const rendered = visible.map((p, j) => {
         const x = xAt(j);
         const y = plotTop + (1 - Math.min(1, Math.max(0, (Number(p.cost) || 0) / max))) * plotH;
