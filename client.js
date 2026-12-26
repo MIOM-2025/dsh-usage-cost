@@ -816,6 +816,7 @@ window.__ModuleLoader__.load({
       .uc-trend-tip-detail{opacity:.62;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .uc-trend-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:inherit;opacity:.45;font-size:11.5px;pointer-events:none}
       .uc-trend-plot{position:relative;margin-top:7px;cursor:crosshair;user-select:none;-webkit-user-select:none;touch-action:none;overflow:visible}
+      .uc-trend-cursor{stroke:rgba(143,199,255,.55);stroke-width:1;stroke-dasharray:3 3;pointer-events:none;vector-effect:non-scaling-stroke}
       .uc-trend-plot svg{display:block;overflow:visible}
       .uc-trend-controls{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px}
       .uc-trend-btn{border:1px solid rgba(128,128,128,.32);background:transparent;color:inherit;border-radius:7px;padding:4px 9px;font:inherit;font-size:11px;line-height:1.3;cursor:pointer;opacity:.82}
@@ -1043,8 +1044,6 @@ window.__ModuleLoader__.load({
       const maxStart = Math.max(0, n - pageSize);
       const plotRef = useRef(null);
       const pressRef = useRef(null);
-      const pressTimer = useRef(null);
-      const scrubRef = useRef(false);
       const [width, setWidth] = useState(0);
       const [start, setStart] = useState(maxStart);
       const [tip, setTip] = useState(null);
@@ -1056,11 +1055,6 @@ window.__ModuleLoader__.load({
       const plotTop = 10;
       const plotBottom = 12;
       const plotH = Math.max(24, height - plotTop - plotBottom);
-      function cancelPress() {
-        if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; }
-        pressRef.current = null;
-        scrubRef.current = false;
-      }
       function setTipAt(clientX) {
         const el = plotRef.current;
         if (!el || !step || !n) return;
@@ -1071,28 +1065,16 @@ window.__ModuleLoader__.load({
       }
       function startPress(e) {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
-        cancelPress();
-        setTip(null);
-        pressRef.current = { x: e.clientX, y: e.clientY };
-        pressTimer.current = setTimeout(() => {
-          scrubRef.current = true;
-          const p = pressRef.current;
-          if (p) setTipAt(p.x);
-        }, 260);
+        pressRef.current = true;
+        setTipAt(e.clientX);
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
       }
       function movePress(e) {
-        const p = pressRef.current;
-        if (!p) return;
-        if (!scrubRef.current) {
-          if (Math.abs(e.clientX - p.x) > 6 || Math.abs(e.clientY - p.y) > 6) cancelPress();
-          return;
-        }
+        if (!pressRef.current) return;
         setTipAt(e.clientX);
       }
       function endPress() {
-        if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; }
-        pressRef.current = null;
-        scrubRef.current = false;
+        pressRef.current = false;
       }
       useEffect(() => {
         const el = plotRef.current;
@@ -1107,11 +1089,8 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         setStart(maxStart);
         setTip(null);
-        cancelPress();
+        pressRef.current = false;
       }, [dataKey, maxStart]);
-      useEffect(() => () => {
-        if (pressTimer.current) clearTimeout(pressTimer.current);
-      }, []);
       const rendered = visible.map((p, j) => {
         const x = j * step + step / 2;
         const y = plotTop + (1 - Math.min(1, Math.max(0, (Number(p.cost) || 0) / max))) * plotH;
@@ -1131,12 +1110,13 @@ window.__ModuleLoader__.load({
         h('div', { className: 'uc-trend-head' },
           h('div', null,
             h('div', { className: 'uc-trend-title' }, title, subtitle ? h('span', null, ' · ' + subtitle) : null),
-            h('div', { className: 'uc-trend-sub' }, loading ? '正在加载…' : (n ? '自动量程 ' + fc(0) + ' – ' + fc(max) + ' · 每屏 ' + pageSize + ' 条 · 长按并滑动查看折点' : emptyText))),
+            h('div', { className: 'uc-trend-sub' }, loading ? '正在加载…' : (n ? '自动量程 ' + fc(0) + ' – ' + fc(max) + ' · 每屏 ' + pageSize + ' 条 · 直接滑动查看折点' : emptyText))),
           h('div', { className: 'uc-trend-count' }, n ? n + ' 条' : '')),
         h('div', { className: 'uc-trend-plot', ref: plotRef, style: { height }, onPointerDown: startPress, onPointerMove: movePress, onPointerUp: endPress, onPointerCancel: endPress, onPointerLeave: endPress, onContextMenu: (e) => e.preventDefault() },
           h('svg', { width: width || 1, height, role: 'img', 'aria-label': title || '用量折线图' },
             [0, 0.25, 0.5, 0.75, 1].map((f) => h('line', { key: f, className: 'uc-trend-grid', x1: 0, x2: width || 1, y1: plotTop + plotH * f, y2: plotTop + plotH * f })),
-            linePath ? h('path', { className: 'uc-trend-line', d: linePath }) : null),
+            linePath ? h('path', { className: 'uc-trend-line', d: linePath }) : null,
+            tipPoint ? h('line', { className: 'uc-trend-cursor', x1: tipX, x2: tipX, y1: 0, y2: height }) : null),
           tooltip,
           (!n || loading) ? h('div', { className: 'uc-trend-empty' }, loading ? '正在加载消息折线…' : emptyText) : null),
         h('div', { className: 'uc-trend-controls' },
