@@ -601,7 +601,18 @@ export function apply(ctx) {
     let model = 'deepseek-flash';
     let title = '';
     const messages = [];
+    let currentTurn = null;
+    const turnUserText = new Map();
     for (const ev of events || []) {
+      if (ev.type === 'turn/start') {
+        currentTurn = ev.data && ev.data.turn;
+      } else if (ev.type === 'user/message') {
+        const d = ev.data || {};
+        if (d.source && d.source.kind === 'user' && d.role === 'user' && currentTurn != null) {
+          const text = (d.content || []).filter((x) => x && x.type === 'text').map((x) => x.text || '').join('\n').trim();
+          if (text) turnUserText.set(currentTurn, text);
+        }
+      }
       if (ev.type === 'request/header') {
         const m = ev.data && ev.data.header && ev.data.header.config && ev.data.header.config.model;
         if (m) model = String(m);
@@ -616,6 +627,7 @@ export function apply(ctx) {
         messages.push({
           id: ev.data && ev.data.message && ev.data.message.id || null,
           nodeKey, turn, step, time, cost: d.cost, tokens: d.tokens, model: d.model, peak: d.peak,
+          userText: (turn != null && turnUserText.get(turn)) || '',
         });
       }
     }
@@ -625,7 +637,7 @@ export function apply(ctx) {
   function readMemory(id) {
     try {
       const data = JSON.parse(fs.readFileSync(memoryPath(id), 'utf8'));
-      if (data && data.version === 1 && Array.isArray(data.messages)) return data;
+      if (data && data.version === 2 && Array.isArray(data.messages)) return data;
     } catch (err) {}
     return null;
   }
@@ -641,11 +653,11 @@ export function apply(ctx) {
       const key = usageDateKey(Number(m.time) || 0);
       dailyTotals[key] = (dailyTotals[key] || 0) + cost;
     }
-    const recent = messages.slice().sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0)).slice(-100);
+    const allMessages = messages.slice().sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0));
     return {
-      version: 1, at: Date.now(), id: usage.id, title: usage.title || '未命名会话',
+      version: 2, at: Date.now(), id: usage.id, title: usage.title || '未命名会话',
       createdAt: usage.createdAt || 0, cwd: usage.cwd || '',
-      totalCost, messageCount: messages.length, tokens, dailyTotals, messages: recent,
+      totalCost, messageCount: messages.length, tokens, dailyTotals, messages: allMessages,
     };
   }
   function sessionUsageFromMemory(mem) {
@@ -685,6 +697,14 @@ export function apply(ctx) {
     if (!record.live) {
       const cached = fullSessionCache.get(id);
       if (cached && Date.now() - cached.at < 120000) return cached.data;
+      const mem = readMemory(id);
+      if (mem) {
+        const data = sessionUsageFromMemory(mem);
+        data.totalCount = data.messages.length;
+        data.messageCount = data.messages.length;
+        fullSessionCache.set(id, { at: Date.now(), data });
+        return data;
+      }
     }
     const exact = await readSessionUsageExact(record);
     if (!exact) return null;
@@ -863,7 +883,7 @@ export function apply(ctx) {
               messages.push({
                 sessionId: usage.id, sessionTitle: usage.title || '未命名会话',
                 messageId: m.id || null, turn: m.turn, step: m.step, time: t,
-                cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, nodeKey: m.nodeKey || null,
+                cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, nodeKey: m.nodeKey || null, userText: m.userText || '',
               });
             }
           } catch (err) {}
@@ -966,6 +986,48 @@ export function apply(ctx) {
   }));
 
   ctx.effect(() => webServer.register({
+    kind: 'exact', path: '/dsh-usage-cost/message-detail',
+    handler: async (req, res) => {
+      try {
+        if (!guard(req, res)) return;
+        if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return; }
+        if (!sessionQuery) { sendJson(res, 503, { ok: false, error: '会话查询服务不可用' }); return; }
+        const url = new URL(req.url || '/', 'http://localhost');
+        const id = url.searchParams.get('session');
+        const messageId = url.searchParams.get('message');
+        if (!id) { sendJson(res, 400, { ok: false, error: 'session required' }); return; }
+        const record = (await sessionQuery.listSessions()).find((r) => r.header && r.header.id === id);
+        if (!record) { sendJson(res, 404, { ok: false, error: '会话不存在' }); return; }
+        const full = await loadFullSession(record);
+        if (!full) { sendJson(res, 404, { ok: false, error: '会话没有用量' }); return; }
+        let selected = messageId ? full.messages.find((m) => m.id === messageId) : null;
+        if (!selected) {
+          const wanted = Number(url.searchParams.get('time')) || 0;
+          if (wanted) {
+            let best = null, bestDiff = Infinity;
+            for (const m of full.messages) {
+              const diff = Math.abs((Number(m.time) || 0) - wanted);
+              if (diff < bestDiff) { best = m; bestDiff = diff; }
+            }
+            if (best && bestDiff <= 600000) selected = best;
+          }
+        }
+        if (!selected) { sendJson(res, 404, { ok: false, error: '消息不存在' }); return; }
+        const calls = full.messages
+          .filter((m) => selected.turn != null && String(m.turn) === String(selected.turn))
+          .sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0) || (Number(a.step) || 0) - (Number(b.step) || 0));
+        const selectedIndex = full.messages.findIndex((m) => m.id === selected.id) + 1;
+        sendJson(res, 200, {
+          ok: true, sessionId: id, totalCount: full.messages.length, selectedIndex,
+          selected, calls: calls.length ? calls : [selected],
+        });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
+      }
+    },
+  }));
+
+  ctx.effect(() => webServer.register({
     kind: 'exact', path: '/dsh-usage-cost/session-window',
     handler: async (req, res) => {
       try {
@@ -1012,7 +1074,7 @@ export function apply(ctx) {
             messages.push({
               sessionId: usage.id, sessionTitle: usage.title || '未命名会话',
               messageId: m.id || null, turn: m.turn, step: m.step, time: t,
-              cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, nodeKey: m.nodeKey || null,
+              cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, nodeKey: m.nodeKey || null, userText: m.userText || '',
             });
           }
         } catch (err) {}

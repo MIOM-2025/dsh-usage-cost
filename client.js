@@ -813,6 +813,10 @@ window.__ModuleLoader__.load({
       .uc-trend-tip{position:absolute;z-index:3;width:158px;box-sizing:border-box;padding:7px 9px;border-radius:8px;border:1px solid #34363c;background:#0e1116;color:#e7e8ea;font-size:10.5px;line-height:1.45;box-shadow:0 8px 24px rgba(0,0,0,.45);pointer-events:none;transform:translateX(-50%)}
       .uc-trend-tip-label{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .uc-trend-tip-index{opacity:.55;font-size:10px;margin-top:2px;font-variant-numeric:tabular-nums}
+      .uc-usertext{font-size:12px;line-height:1.65;white-space:pre-wrap;word-break:break-word;color:inherit;opacity:.88;background:rgba(128,128,128,.08);border-radius:8px;padding:8px 10px;margin-top:6px}
+      .uc-calls{display:flex;flex-direction:column;gap:3px;margin-top:6px}
+      .uc-callrow{display:grid;grid-template-columns:64px 1fr 72px;gap:6px;align-items:center;font-size:11px;opacity:.75;padding:3px 0;border-bottom:1px solid rgba(128,128,128,.14)}
+      .uc-callrow b{font-weight:600;opacity:.95;text-align:right;font-variant-numeric:tabular-nums}
       .uc-trend-tip-cost{font-size:12px;font-weight:650;color:#8fc7ff;margin:2px 0;font-variant-numeric:tabular-nums}
       .uc-trend-tip-detail{opacity:.62;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .uc-trend-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:inherit;opacity:.45;font-size:11.5px;pointer-events:none}
@@ -849,6 +853,7 @@ window.__ModuleLoader__.load({
       const [currencyBusy, setCurrencyBusy] = useState(false);
       const [gaugeOpen, setGaugeOpen] = useState(false);
       const [allPeriodTotals, setAllPeriodTotals] = useState(null);
+      const [pointDetail, setPointDetail] = useState(null);
       const [trendData, setTrendData] = useState(null);
       const [trendWindow, setTrendWindow] = useState([]);
       const [trendTotal, setTrendTotal] = useState(0);
@@ -919,12 +924,54 @@ window.__ModuleLoader__.load({
         if (details[id]) return;
         setDetailLoading(id);
         try {
-          const r = await fetch('/dsh-usage-cost/usage?session=' + encodeURIComponent(id), { cache: 'no-store' });
+          const r = await fetch('/dsh-usage-cost/usage?session=' + encodeURIComponent(id) + '&limit=20', { cache: 'no-store' });
           const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
           if (!d || d.ok === false) throw new Error((d && d.error) || '加载失败');
-          setDetails((prev) => ({ ...prev, [id]: d.session }));
+          const msgs = (d.session && d.session.messages) || [];
+          const total = Number(d.session && d.session.totalCount) || msgs.length;
+          setDetails((prev) => ({ ...prev, [id]: { ...d.session, windowStart: Math.max(0, total - msgs.length), windowLoading: false } }));
         } catch (err) { setDetailError(String((err && err.message) || err)); }
         finally { setDetailLoading(''); }
+      }
+      async function loadDetailWindow(id, direction) {
+        const cur = details[id];
+        if (!cur || cur.windowLoading || !cur.messages) return;
+        const total = Number(cur.totalCount) || cur.messages.length;
+        const start = Number(cur.windowStart) || 0;
+        const len = cur.messages.length;
+        const end = start + len;
+        let before, limit;
+        if (direction === 'older') {
+          if (start <= 0) return;
+          before = start; limit = Math.min(20, start);
+        } else {
+          if (end >= total) return;
+          limit = Math.min(20, total - end); before = end + limit;
+        }
+        setDetails((prev) => ({ ...prev, [id]: { ...prev[id], windowLoading: true } }));
+        try {
+          const r = await fetch('/dsh-usage-cost/session-window?session=' + encodeURIComponent(id) + '&before=' + before + '&limit=' + limit, { cache: 'no-store' });
+          const d = await r.json().catch(() => ({ ok: false }));
+          if (!d || !d.ok || !(d.messages || []).length) {
+            setDetails((prev) => ({ ...prev, [id]: { ...prev[id], windowLoading: false } }));
+            return;
+          }
+          const part = d.messages;
+          let combined, newStart;
+          if (direction === 'older') {
+            combined = part.concat(cur.messages);
+            if (combined.length > 100) combined = combined.slice(0, 100);
+            newStart = Math.max(0, Number(d.start) || (start - part.length));
+          } else {
+            combined = cur.messages.concat(part);
+            const drop = Math.max(0, combined.length - 100);
+            combined = combined.slice(drop);
+            newStart = start + drop;
+          }
+          setDetails((prev) => ({ ...prev, [id]: { ...prev[id], messages: combined, windowStart: newStart, windowLoading: false } }));
+        } catch (err) {
+          setDetails((prev) => ({ ...prev, [id]: { ...prev[id], windowLoading: false } }));
+        }
       }
       const cardStyle = { border: '1px solid rgba(128,128,128,.25)', borderRadius: 12, padding: '12px 14px', marginBottom: 10 };
       const timeOf = (ms) => timeLabel(ms);
@@ -1007,6 +1054,7 @@ window.__ModuleLoader__.load({
         cost: m.cost, time: m.time, peak: m.peak,
         label: m.sessionTitle || '未命名会话',
         detail: '消息 ' + shortIdOf(m.messageId) + ' · ' + timeLabel(m.time) + (m.peak ? ' · 峰时' : ' · 闲时') + ' · ' + fmtTokens(m.tokens) + ' tok',
+        sessionId: m.sessionId, messageId: m.messageId, userText: m.userText || '', nodeKey: m.nodeKey || null,
       }));
       const trendPeakCard = h('div', { style: { ...cardStyle, marginBottom: 8 } },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 } },
@@ -1027,20 +1075,39 @@ window.__ModuleLoader__.load({
           windowEnd: trendWindowStart + trendWindow.length,
           onLoadOlder: loadOlderTrend, loadingOlder: trendLoadingOlder,
           onLoadNewer: loadNewerTrend, loadingNewer: trendLoadingNewer,
+          onPointDetail: (p) => { if (p && p.sessionId && p.messageId) setPointDetail({ sessionId: p.sessionId, messageId: p.messageId, messageTime: p.time }); },
         }));
       const rows = sessions.map((session) => {
         const open = openId === session.id;
         const detail = details[session.id];
         const totalText = (session.estimated ? '≈ ' : '') + fmtCost(session.totalCost || 0, currency, fxRate);
         const meta = (session.messageCount ? session.messageCount + ' 条消息' : '用量为估算') + ' · ' + timeOf(session.updatedAt || session.createdAt);
-        const messages = detail ? (detail.messages || []).map((m, i) => h('div', { key: (m.id || 'msg') + '-' + i, style: { display: 'grid', gridTemplateColumns: '112px 54px 1fr 76px', gap: 6, alignItems: 'center', fontSize: 11.5, padding: '4px 0', borderBottom: '1px solid rgba(128,128,128,.12)' } },
+        const sessionPoints = detail ? (detail.messages || []).map((m, i) => ({
+          cost: m.cost, time: m.time, peak: m.peak,
+          label: shortUserText(m.userText, 26) || ('消息 ' + (i + 1)),
+          detail: timeOf(m.time) + ' · ' + fmtTokens(m.tokens) + ' tok · ' + fmtCost(m.cost, currency, fxRate),
+          sessionId: session.id, messageId: m.id, userText: m.userText || '', nodeKey: m.nodeKey || null,
+        })) : [];
+        const messages = detail ? (detail.messages || []).map((m, i) => h('div', { key: (m.id || 'msg') + '-' + i, onContextMenu: (e) => { e.preventDefault(); if (m.id) setPointDetail({ sessionId: session.id, messageId: m.id, messageTime: m.time }); }, title: m.userText || '', style: { display: 'grid', gridTemplateColumns: '112px 54px 1fr 76px', gap: 6, alignItems: 'center', fontSize: 11.5, padding: '4px 0', borderBottom: '1px solid rgba(128,128,128,.12)' } },
           h('span', { style: { opacity: 0.6 } }, timeOf(m.time)),
           h('span', { style: { color: m.peak ? '#f5a524' : '#7cc4ff' } }, m.peak ? '峰时' : '闲时'),
-          h('span', { style: { opacity: 0.65, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, fmtTokens(m.tokens) + ' tok · ' + (m.model || '')),
+          h('span', { style: { opacity: 0.65, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, shortUserText(m.userText, 30) || (fmtTokens(m.tokens) + ' tok · ' + (m.model || ''))),
           h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, fmtCost(m.cost, currency, fxRate)))) : null;
         const body = open ? h('div', { style: { borderTop: '1px solid rgba(128,128,128,.2)', padding: '8px 14px 12px' } },
           detailLoading === session.id ? h('div', { style: { fontSize: 11.5, opacity: 0.6 } }, '正在读取消息用量…') : null,
           detailError && openId === session.id ? h('div', { style: { fontSize: 11.5, color: '#f2545b' } }, '读取失败：' + detailError) : null,
+          detail && sessionPoints.length ? h('div', { style: { marginBottom: 8 } },
+            h(UsageTrendChart, {
+              points: sessionPoints, currency, fxRate, title: '本条会话消息用量', subtitle: session.title || '未命名会话',
+              totalCount: Number(detail.totalCount) || sessionPoints.length,
+              windowStart: Number(detail.windowStart) || 0,
+              windowEnd: (Number(detail.windowStart) || 0) + sessionPoints.length,
+              loadingOlder: !!detail.windowLoading, loadingNewer: !!detail.windowLoading,
+              onLoadOlder: () => loadDetailWindow(session.id, 'older'),
+              onLoadNewer: () => loadDetailWindow(session.id, 'newer'),
+              onPointDetail: (p) => { if (p && p.messageId) setPointDetail({ sessionId: session.id, messageId: p.messageId, messageTime: p.time }); },
+              height: 118, emptyText: '没有消息。',
+            })) : null,
           messages ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
             h('div', { style: { fontSize: 10.5, opacity: 0.55, marginBottom: 2 } }, '共 ' + (detail.messages || []).length + ' 条消息'),
             messages) : null
@@ -1061,6 +1128,7 @@ window.__ModuleLoader__.load({
         loading ? h('div', { style: { fontSize: 12, opacity: 0.6 } }, '正在加载会话用量…') : null,
         error ? h('div', { style: { fontSize: 12, color: '#f2545b' } }, '加载失败：' + error) : null,
         rows,
+        pointDetail ? h(MessageDetailOverlay, { sessionId: pointDetail.sessionId, messageId: pointDetail.messageId, messageTime: pointDetail.messageTime, currency, fxRate, onClose: () => setPointDetail(null) }) : null,
         gaugeOpen ? (ReactDOM && typeof ReactDOM.createPortal === 'function' ? ReactDOM.createPortal(h(GaugeSettings, { prefs, onClose: () => setGaugeOpen(false) }), document.body) : h(GaugeSettings, { prefs, onClose: () => setGaugeOpen(false) })) : null);
     }
 
@@ -1084,6 +1152,48 @@ window.__ModuleLoader__.load({
       if (iso.slice(0, 10) === today.toISOString().slice(0, 10)) return iso.slice(11, 16);
       return iso.slice(0, 10) + ' ' + iso.slice(11, 16);
     }
+    function shortUserText(text, max) {
+      const s = String(text || '').replace(/\s+/g, ' ').trim();
+      return s ? s.slice(0, max || 24) : '';
+    }
+    async function jumpToChatNode(nodeKey) {
+      if (!nodeKey) return false;
+      const esc = String(nodeKey).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const find = () => {
+        try { return document.querySelector('[data-chat-node-key="' + esc + '"]') || document.querySelector('[data-chat-anchor-key="' + esc + '"]'); }
+        catch (err) { return null; }
+      };
+      let el = find();
+      for (let i = 0; !el && i < 40; i++) {
+        const btn = [...document.querySelectorAll('button')].find((b) => !b.disabled && /加载更早|Load earlier|以前を読み込む/i.test((b.textContent || '').trim())) || document.querySelector('[class*="_older"] button:not(:disabled)');
+        if (!btn) break;
+        btn.click();
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        el = find();
+      }
+      if (!el) return false;
+      try {
+        const turn = el.getAttribute('data-chat-turn');
+        if (turn) {
+          const turnBtn = document.querySelector('button[data-turn-process="' + turn + '"][aria-expanded="false"]');
+          if (turnBtn) { turnBtn.click(); await new Promise((resolve) => setTimeout(resolve, 350)); el = find() || el; }
+        }
+        const group = el.closest('[data-step-process]');
+        if (group) {
+          const groupBtn = group.querySelector('button[aria-expanded="false"]');
+          if (groupBtn) { groupBtn.click(); await new Promise((resolve) => setTimeout(resolve, 300)); el = find() || el; }
+        }
+        if (el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const prevOutline = el.style.outline;
+        const prevOffset = el.style.outlineOffset;
+        const prevRadius = el.style.borderRadius;
+        el.style.outline = '2px solid rgba(124,196,255,.75)';
+        el.style.outlineOffset = '4px';
+        el.style.borderRadius = '12px';
+        setTimeout(() => { el.style.outline = prevOutline; el.style.outlineOffset = prevOffset; el.style.borderRadius = prevRadius; }, 1800);
+      } catch (err) {}
+      return true;
+    }
     function chartNiceMax(v) {
       const raw = Number(v) > 0 ? Number(v) * 1.15 : 0.01;
       const exp = Math.pow(10, Math.floor(Math.log10(raw)));
@@ -1091,13 +1201,14 @@ window.__ModuleLoader__.load({
       const n = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10;
       return n * exp;
     }
-    function UsageTrendChart({ points, currency, fxRate, title, subtitle, loading = false, emptyText = '暂无消息', height = 128, pageSize = 20, stepSize = 12, totalCount = 0, windowStart = 0, windowEnd = 0, onLoadOlder = null, loadingOlder = false, onLoadNewer = null, loadingNewer = false }) {
+    function UsageTrendChart({ points, currency, fxRate, title, subtitle, loading = false, emptyText = '暂无消息', height = 128, pageSize = 20, stepSize = 12, totalCount = 0, windowStart = 0, windowEnd = 0, onLoadOlder = null, loadingOlder = false, onLoadNewer = null, loadingNewer = false, onPointDetail = null }) {
       const list = Array.isArray(points) ? points.slice(-100) : [];
       const n = list.length;
       const dataKey = n + ':' + (n ? String(list[0] && list[0].time || '') + ':' + String(list[n - 1] && list[n - 1].time || '') : '');
       const maxStart = Math.max(0, n - pageSize);
       const plotRef = useRef(null);
       const pressRef = useRef(null);
+      const pressTimerRef = useRef(null);
       const prevWindowStartRef = useRef(windowStart);
       const [width, setWidth] = useState(0);
       const [start, setStart] = useState(maxStart);
@@ -1112,26 +1223,53 @@ window.__ModuleLoader__.load({
       const plotTop = 10;
       const plotBottom = 12;
       const plotH = Math.max(24, height - plotTop - plotBottom);
-      function setTipAt(clientX) {
+      function pointIndexAt(clientX) {
         const el = plotRef.current;
-        if (!el || !n || !visibleCount) return;
+        if (!el || !n || !visibleCount) return -1;
         const rect = el.getBoundingClientRect();
         const local = visibleCount <= 1 ? 0 : Math.round((clientX - rect.left) / pointGap);
-        const index = start + Math.max(0, Math.min(visibleCount - 1, local));
-        if (index >= 0 && index < n) setTip({ index });
+        return start + Math.max(0, Math.min(visibleCount - 1, local));
+      }
+      function setTipAt(clientX) {
+        const index = pointIndexAt(clientX);
+        const el = plotRef.current;
+        if (!el || index < 0 || index >= n) return;
+        setTip({ index });
+      }
+      function clearPressTimer() {
+        if (pressTimerRef.current) { clearTimeout(pressTimerRef.current); pressTimerRef.current = null; }
       }
       function startPress(e) {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
-        pressRef.current = true;
+        clearPressTimer();
+        pressRef.current = { x: e.clientX, y: e.clientY };
         setTipAt(e.clientX);
+        if (e.pointerType !== 'mouse' && onPointDetail) {
+          const index = pointIndexAt(e.clientX);
+          pressTimerRef.current = setTimeout(() => {
+            if (index >= 0 && index < n) onPointDetail(list[index]);
+            pressTimerRef.current = null;
+          }, 620);
+        }
         try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
       }
       function movePress(e) {
-        if (!pressRef.current) return;
-        setTipAt(e.clientX);
+        if (pressRef.current) {
+          if (Math.abs(e.clientX - pressRef.current.x) > 6 || Math.abs(e.clientY - pressRef.current.y) > 6) clearPressTimer();
+          setTipAt(e.clientX);
+          return;
+        }
+        if (e.pointerType === 'mouse') setTipAt(e.clientX);
       }
       function endPress() {
-        pressRef.current = false;
+        clearPressTimer();
+        pressRef.current = null;
+      }
+      function openPointDetailAt(clientX) {
+        const index = pointIndexAt(clientX);
+        if (index < 0 || index >= n) return;
+        setTip({ index });
+        if (onPointDetail) onPointDetail(list[index]);
       }
       useEffect(() => {
         const el = plotRef.current;
@@ -1147,9 +1285,11 @@ window.__ModuleLoader__.load({
         const movedOlder = windowStart < prevWindowStartRef.current;
         setStart(movedOlder ? 0 : maxStart);
         setTip(null);
-        pressRef.current = false;
+        clearPressTimer();
+        pressRef.current = null;
         prevWindowStartRef.current = windowStart;
       }, [dataKey, maxStart, windowStart]);
+      useEffect(() => () => { clearPressTimer(); }, []);
       const xAt = (j) => visibleCount <= 1 ? width : j * pointGap;
       const rendered = visible.map((p, j) => {
         const x = xAt(j);
@@ -1183,17 +1323,75 @@ window.__ModuleLoader__.load({
             h('div', { className: 'uc-trend-title' }, title, subtitle ? h('span', null, ' · ' + subtitle) : null),
             h('div', { className: 'uc-trend-sub' }, loading ? '正在加载…' : (n ? '自动量程 ' + fc(0) + ' – ' + fc(max) + ' · 每屏 ' + pageSize + ' 条 · 直接滑动查看折点' : emptyText))),
           h('div', { className: 'uc-trend-count' }, totalCount ? '共 ' + totalCount + ' 条' : '')),
-        h('div', { className: 'uc-trend-plot', ref: plotRef, style: { height }, onPointerDown: startPress, onPointerMove: movePress, onPointerUp: endPress, onPointerCancel: endPress, onPointerLeave: endPress, onContextMenu: (e) => e.preventDefault() },
+        h('div', { className: 'uc-trend-plot', ref: plotRef, style: { height }, onPointerDown: startPress, onPointerMove: movePress, onPointerUp: endPress, onPointerCancel: endPress, onPointerLeave: endPress, onContextMenu: (e) => { e.preventDefault(); openPointDetailAt(e.clientX); } },
           h('svg', { width: width || 1, height, role: 'img', 'aria-label': title || '用量折线图' },
             [0, 0.25, 0.5, 0.75, 1].map((f) => h('line', { key: f, className: 'uc-trend-grid', x1: 0, x2: width || 1, y1: plotTop + plotH * f, y2: plotTop + plotH * f })),
             linePath ? h('path', { className: 'uc-trend-line', d: linePath }) : null,
-            tipPoint ? h('line', { className: 'uc-trend-cursor', x1: tipX, x2: tipX, y1: 0, y2: height }) : null),
+            tipPoint ? h('line', { className: 'uc-trend-cursor', x1: tipX, x2: tipX, y1: 0, y2: height }) : null,
+            tipPoint ? h('circle', { className: 'uc-trend-selected', cx: tipX, cy: tipY, r: 2.7, fill: '#8fc7ff', stroke: '#0b111a', strokeWidth: 1 }) : null),
           tooltip,
           (!n || loading) ? h('div', { className: 'uc-trend-empty' }, loading ? '正在加载消息折线…' : emptyText) : null),
         h('div', { className: 'uc-trend-controls' },
           h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingOlder || (start <= 0 && (windowStart <= 0 || !onLoadOlder)), onClick: older, 'aria-label': '查看更早的消息' }, loadingOlder ? '加载中…' : '‹ 更早'),
           h('span', { className: 'uc-trend-span' }, n ? ('第 ' + displayAbs + ' 条 / 共 ' + totalCount + ' 条') : (totalCount ? '第 — 条 / 共 ' + totalCount + ' 条' : '0 条')),
           h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingNewer || (start >= maxStart && (currentWindowEnd >= totalCount || !onLoadNewer)), onClick: newer, 'aria-label': '查看更新的消息' }, loadingNewer ? '加载中…' : '更新 ›')));
+    }
+    function MessageDetailOverlay({ sessionId, messageId, messageTime, currency, fxRate, onClose, onJump }) {
+      const [data, setData] = useState(null);
+      const [error, setError] = useState('');
+      useEffect(() => {
+        let alive = true;
+        setData(null); setError('');
+        fetch('/dsh-usage-cost/message-detail?session=' + encodeURIComponent(sessionId || '') + '&message=' + encodeURIComponent(messageId || '') + '&time=' + encodeURIComponent(String(messageTime || '')), { cache: 'no-store' })
+          .then((r) => r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status })))
+          .then((d) => { if (alive) { if (d && d.ok) setData(d); else setError((d && d.error) || '读取失败'); } })
+          .catch((err) => { if (alive) setError(String((err && err.message) || err)); });
+        return () => { alive = false; };
+      }, [sessionId, messageId, messageTime]);
+      const selected = data && data.selected;
+      const calls = (data && data.calls) || [];
+      const points = calls.map((m, idx) => ({
+        cost: m.cost, time: m.time, peak: m.peak,
+        label: '第 ' + (idx + 1) + ' 次调用',
+        detail: '第 ' + (Number(m.step) || idx + 1) + ' 步 · ' + timeLabel(m.time) + ' · ' + fmtTokens(m.tokens) + ' tok',
+      }));
+      const userText = selected && selected.userText ? String(selected.userText) : '（这条消息没有记录到用户原话）';
+      async function doJump() {
+        if (!selected || !selected.nodeKey) return;
+        if (onJump) await onJump(selected.nodeKey); else await jumpToChatNode(selected.nodeKey);
+        if (onClose) onClose();
+      }
+      return h('div', { className: 'uc-overlay', onClick: onClose },
+        h('style', null, CSS),
+        h('div', { className: 'uc-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': '消息详情', onClick: (e) => e.stopPropagation() },
+          h('div', { className: 'uc-head', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 } },
+            h('div', null,
+              h('div', { className: 'uc-title' }, '消息详情'),
+              h('div', { className: 'uc-sub' }, data ? ('第 ' + (data.selectedIndex || 1) + ' 条 / 共 ' + (data.totalCount || 0) + ' 条') : '读取中…')),
+            h('button', { type: 'button', className: 'uc-close', onClick: onClose, 'aria-label': '关闭' }, '×')),
+          error ? h('div', { className: 'uc-hint', style: { color: '#f2545b' } }, '读取失败：' + error) : null,
+          !data && !error ? h('div', { className: 'uc-hint' }, '正在读取这条消息…') : null,
+          selected ? h('div', null,
+            h('div', { className: 'uc-section' }, '玩家当时说的话'),
+            h('div', { className: 'uc-usertext' }, userText),
+            h('div', { className: 'uc-card', style: { marginTop: 8 } },
+              h('div', { className: 'uc-drow' }, h('span', null, '这条消息合计'), h('span', null, fmtCost(selected.cost, currency, fxRate))),
+              h('div', { className: 'uc-drow' }, h('span', null, 'Tokens'), h('span', null, fmtTokens(selected.tokens))),
+              h('div', { className: 'uc-drow' }, h('span', null, '模型'), h('span', null, selected.model || '—')),
+              h('div', { className: 'uc-drow' }, h('span', null, '调用次数'), h('span', null, String(calls.length)))),
+            h('div', { className: 'uc-section' }, '这条消息的逐次调用费用'),
+            h('div', { className: 'uc-card' },
+              h(UsageTrendChart, {
+                points, currency, fxRate, title: '每次调用费用', subtitle: '第 ' + (data.selectedIndex || 1) + ' 条消息',
+                totalCount: calls.length, windowStart: 0, height: 120, emptyText: '没有调用明细。',
+              })),
+            h('div', { className: 'uc-calls' },
+              calls.map((m, idx) => h('div', { key: (m.id || 'call') + '-' + idx, className: 'uc-callrow' },
+                h('span', null, '第 ' + (Number(m.step) || idx + 1) + ' 步'),
+                h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, timeLabel(m.time) + ' · ' + fmtTokens(m.tokens) + ' tok'),
+                h('b', null, fmtCost(m.cost, currency, fxRate))))),
+            h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginTop: 12, gap: 8 } },
+              h('button', { type: 'button', className: 'uc-trend-btn', disabled: !selected.nodeKey, onClick: doJump }, selected.nodeKey ? '跳转到聊天' : '聊天中未加载，无法跳转'))) : null));
     }
     function DetailDialog({ kind, detail, prefs, sessionId, messageId, messageTime, cost, totalUsage, sessionTotal, balance, balanceKnown, period, periodRows, allRows, currency, fxRate, onClose, onSettings }) {
       const [tab, setTab] = useState('detail');
@@ -1209,6 +1407,7 @@ window.__ModuleLoader__.load({
       const [loadingOlder, setLoadingOlder] = useState(false);
       const [loadingNewer, setLoadingNewer] = useState(false);
       const [historyShown, setHistoryShown] = useState(20);
+      const [pointDetail, setPointDetail] = useState(null);
       const isTotal = kind === 'total';
       useEffect(() => { setHistoryShown(20); }, [tab, fullRows]);
       useEffect(() => {
@@ -1220,7 +1419,7 @@ window.__ModuleLoader__.load({
           .then((d) => {
             if (!alive || !d || d.ok === false || !d.session) return;
             const msgs = d.session.messages || [];
-            setFullRows(msgs.map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step })));
+            setFullRows(msgs.map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step, userText: m.userText || '' })));
             const total = Number(d.session.totalCount) || msgs.length;
             setFullSessionTotal(total);
             setFullSessionTotalCost(Number(d.session.totalCost) || 0);
@@ -1244,7 +1443,7 @@ window.__ModuleLoader__.load({
           const r = await fetch('/dsh-usage-cost/session-window?session=' + encodeURIComponent(sessionId) + '&before=' + (end + limit) + '&limit=' + limit, { cache: 'no-store' });
           const d = await r.json().catch(() => ({ ok: false }));
           if (!d || !d.ok) return;
-          const newer = (d.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step }));
+          const newer = (d.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step, userText: m.userText || '' }));
           if (!newer.length) return;
           const combined = fullRows.concat(newer);
           const drop = Math.max(0, combined.length - 100);
@@ -1261,7 +1460,7 @@ window.__ModuleLoader__.load({
           const r = await fetch('/dsh-usage-cost/session-window?session=' + encodeURIComponent(sessionId) + '&before=' + sessionWindowStart + '&limit=20', { cache: 'no-store' });
           const d = await r.json().catch(() => ({ ok: false }));
           if (!d || !d.ok) return;
-          const older = (d.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step }));
+          const older = (d.messages || []).map((m) => ({ messageId: m.id, nodeKey: m.nodeKey || null, time: m.time, cost: m.cost, tokens: m.tokens, model: m.model, peak: m.peak, turn: m.turn, step: m.step, userText: m.userText || '' }));
           if (!older.length) return;
           const combined = older.concat(fullRows);
           setFullRows(combined.length > 100 ? combined.slice(0, 100) : combined);
@@ -1361,17 +1560,20 @@ window.__ModuleLoader__.load({
       const trendSubtitle = isTotal ? periodLabel(viewPeriod) : (messageId ? '消息 ' + shortIdOf(messageId) : '');
       const trendPoints = trendRows.map((row, idx) => {
         const shortId = row.messageId ? shortIdOf(row.messageId) : '#' + (idx + 1);
+        const userShort = shortUserText(row.userText, 26);
         if (isTotal) {
           return {
             cost: row.cost, time: row.time, peak: row.peak,
-            label: '消息 ' + shortId,
+            label: userShort || ('消息 ' + shortId),
             detail: timeLabel(row.time) + (row.peak ? ' · 峰时' : ' · 闲时') + ' · ' + fmtTokens(row.tokens) + ' tok',
+            messageId: row.messageId, userText: row.userText || '', nodeKey: row.nodeKey || null,
           };
         }
         return {
           cost: row.cost, time: row.time, peak: row.peak,
           label: '第 ' + (idx + 1) + ' 次调用',
-          detail: '消息 ' + shortId + ' · 第 ' + (Number(row.step) || idx + 1) + ' 步 · ' + timeLabel(row.time) + ' · ' + fmtTokens(row.tokens) + ' tok',
+          detail: userShort || ('消息 ' + shortId) + ' · 第 ' + (Number(row.step) || idx + 1) + ' 步 · ' + timeLabel(row.time) + ' · ' + fmtTokens(row.tokens) + ' tok',
+          messageId: row.messageId, userText: row.userText || '', nodeKey: row.nodeKey || null,
         };
       });
       const trendLoading = !isTotal && !fullRows;
@@ -1427,7 +1629,10 @@ window.__ModuleLoader__.load({
             loadingOlder: isTotal ? loadingOlder : false,
             onLoadNewer: isTotal ? loadNewerSession : null,
             loadingNewer: isTotal ? loadingNewer : false,
+            onPointDetail: (p) => { if (p && p.messageId) setPointDetail({ messageId: p.messageId, messageTime: p.time }); },
           })),
+        isTotal ? h('div', { style: { marginTop: 6, marginBottom: 4 } },
+          h('button', { type: 'button', className: 'uc-trend-btn', onClick: () => setTab('history') }, '全量消息')) : null,
         detail ? h('div', { className: 'uc-section' }, '本条消息 · 最后一次调用明细') : null,
         detail ? h('div', { className: 'uc-card' },
           h('div', { className: 'uc-details' },
@@ -1447,10 +1652,10 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', alignItems: 'center', marginBottom: 8 } },
           historySource.length > 0 && sessionWindowStart > 0 ? h('button', { type: 'button', className: 'uc-trend-btn', disabled: loadingOlder, onClick: loadOlderSession }, loadingOlder ? '加载中…' : '‹ 更早20条') : null),
         historySource.length === 0 ? h('div', { className: 'uc-hint' }, '还没有可统计的消息。') : h('div', { onScroll: loadMoreHistory, style: { display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 360, overflowY: 'auto' } },
-          historyView.map((row, idx) => h('div', { key: (row.messageId || 'm') + '-' + idx, title: row.nodeKey ? '跳到这条消息' : '这条消息尚未加载到聊天窗口', onClick: row.nodeKey ? () => { const key = row.nodeKey; onClose(); setTimeout(() => jumpToMessage(key), 80); } : undefined, style: { display: 'grid', gridTemplateColumns: '110px 54px 1fr 62px', gap: 6, alignItems: 'center', fontSize: 11.5, padding: '5px 0', borderBottom: '1px solid #25262a', cursor: row.nodeKey ? 'pointer' : 'default' } },
+          historyView.map((row, idx) => h('div', { key: (row.messageId || 'm') + '-' + idx, title: row.nodeKey ? '点击跳转到这条消息；右击查看详情' : '右击查看详情', onClick: row.nodeKey ? () => { const key = row.nodeKey; onClose(); setTimeout(() => jumpToMessage(key), 80); } : undefined, onContextMenu: (e) => { e.preventDefault(); if (row.messageId) setPointDetail({ messageId: row.messageId, messageTime: row.time }); }, style: { display: 'grid', gridTemplateColumns: '110px 54px 1fr 62px', gap: 6, alignItems: 'center', fontSize: 11.5, padding: '5px 0', borderBottom: '1px solid #25262a', cursor: row.nodeKey ? 'pointer' : 'default' } },
             h('span', { style: { color: '#8d8f95' } }, timeLabel(row.time)),
             h('span', { style: { color: row.peak ? '#f5a524' : '#7cc4ff' } }, row.peak ? '峰时' : '闲时'),
-            h('span', { style: { color: '#8d8f95', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.messageId || '消息'),
+            h('span', { title: row.userText || row.messageId || '', style: { color: '#8d8f95', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, shortUserText(row.userText, 30) || row.messageId || '消息'),
             h('span', { style: { textAlign: 'right', color: '#d5d7da', fontVariantNumeric: 'tabular-nums' } }, fc(row.cost)))),
           historyView.length < historySource.length ? h('div', { className: 'uc-hint', style: { textAlign: 'center', padding: '8px 0' } }, '继续向下滚动加载更多') : null),
         h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 } },
@@ -1472,7 +1677,8 @@ window.__ModuleLoader__.load({
             h('span', { style: { fontSize: 10.5, color: '#6f7278', marginLeft: 4 } }, '查看'),
             h('div', { style: { display: 'inline-flex', gap: 2, background: '#202125', border: '1px solid #303237', borderRadius: 9, padding: 3 } },
               tabBtn('detail', '明细'), tabBtn('history', '消息历史'))) : null,
-          tab === 'history' && isTotal ? historyPane : detailPane));
+          tab === 'history' && isTotal ? historyPane : detailPane,
+          pointDetail ? h(MessageDetailOverlay, { sessionId, messageId: pointDetail.messageId, messageTime: pointDetail.messageTime, currency, fxRate, onClose: () => setPointDetail(null) }) : null));
     }
 
     function GaugeSettings({ prefs, onClose }) {
